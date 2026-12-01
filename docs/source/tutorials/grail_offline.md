@@ -1,27 +1,35 @@
 # GRAIL 数据生成与 GR00T 训练
 
-示范采集、渲染、评分和接管使用 `gr00t-sim`，从 WholeBodyControl 仓库根目录运行。提前准备 `100obj` 物体资产、红桶扫描场景和 `grail_offline_decoder`。[仿真环境与资产配置](../getting_started/grail_environment.md)
+示范采集、渲染、评分和接管使用 `gr00t-sim`，从 WholeBodyControl 仓库根目录运行。本例使用 `gear_sonic/data/grail/10obj` 物体资产和 `grail_offline_decoder`。[仿真环境与资产配置](../getting_started/grail_environment.md)
 
-红桶场景的 `scene_combined_3dgs.usda`、`splats.nurec` 和 `scene_combined.usda` 放在 `gear_sonic/data/scene/deploy/`。
+默认渲染使用红桶扫描场景，把 `scene_combined_3dgs.usda`、`splats.nurec` 和 `scene_combined.usda` 放在 `gear_sonic/data/scene/deploy/`。`render --no-3dgs` 使用桌面、地面和一个与扫描红桶对齐的贴地红色长方体，尺寸约 **37 × 25 × 48 厘米**，可以省去这些背景资产。
 
 (grail-demo-train)=
 ## 2. GRAIL 生成示范并训练 GR00T
 
 ### 采集、渲染、导出
 
-`collect` 从初始状态运行 GRAIL，默认对 `100obj` 中每个物体采集 5 条轨迹。`render` 为录下的状态生成 50 fps 第一人称视频。`export` 将成功轨迹和对应视频写成 LeRobot v2.1。
+`collect` 从初始状态运行 GRAIL。下例从 `10obj` 加载 10 个物体，每个物体采集 70 条轨迹，共 700 条。`render` 为录下的状态生成 50 fps 第一人称视频。`export` 将成功轨迹和对应视频写成 LeRobot v2.1。
+
+| 采集参数 | 用途 |
+|---|---|
+| `--object-asset-dir` | 物体资产目录，包含 `object_usd/`、贴图和 `bps/`。目录内有 `object_obj/` 时自动使用这套预转换资产。可用 `--cache-dir` 指定其他缓存。 |
+| `--object-format` | `usd` 从 `object_usd/` 枚举物体，`obj` 从预转换目录枚举。采集需要对应的 BPS 和预转换 OBJ，后续 Isaac 渲染使用原始 USD。 |
+| `--task-name` | 从 `gear_sonic/utils/grail/offline_task.py` 读取命名任务的释放目标和 prompt。`throw_trash_into_bin` 将物体搬到红桶上方释放，prompt 中的物体和转向按回合填充。 |
 
 ```bash
 conda activate gr00t-sim
-DEMO_TRACES=outputs/throw_trash_into_bin
-DEMO_RENDERS=outputs/throw_trash_into_bin_render
-DEMO_DATASET=outputs/throw_trash_into_bin_dataset
+DEMO_TRACES=outputs/throw_trash_into_bin_10obj_no-3dgs
+DEMO_RENDERS=outputs/throw_trash_into_bin_10obj_render_no-3dgs
+DEMO_DATASET=outputs/throw_trash_into_bin_10obj_dataset_no-3dgs
 
 python -m gear_sonic.scripts.grail_offline collect \
-  --output "$DEMO_TRACES" --num-envs 3 --cpu-workers 3
+  --object-asset-dir gear_sonic/data/grail/10obj --object-format usd \
+  --task-name throw_trash_into_bin --episodes-per-object 70 \
+  --output "$DEMO_TRACES" --num-envs 32 --cpu-workers 32
 
 python -m gear_sonic.scripts.grail_offline render \
-  --traces "$DEMO_TRACES" --output "$DEMO_RENDERS" --render-envs 2 --resume
+  --traces "$DEMO_TRACES" --output "$DEMO_RENDERS" --render-envs 2 --no-3dgs --resume
 
 python -m gear_sonic.scripts.grail_offline export \
   --traces "$DEMO_TRACES" --renders "$DEMO_RENDERS" \
@@ -29,6 +37,8 @@ python -m gear_sonic.scripts.grail_offline export \
 ```
 
 物体到释放目标的整条轨迹最小距离小于 0.2 m 时标为成功。采集时自动标注，已有未标注轨迹可用 `python -m gear_sonic.scripts.grail_offline auto-label --traces "$DEMO_TRACES"` 补标。导出目录须为新目录，训练读取其中的 `data/`、`videos/` 和 `meta/`。
+
+已有示范轨迹可以直接用 `render --no-3dgs` 生成 mesh 版本，再导出给训练使用。`collect` 和 `recovery` 只生成轨迹，画面在渲染时选择。
 
 已有示范数据时，可以从下方的训练步骤开始。另开一轮采集时，将这三个输出变量设为新路径，并在训练命令中使用新的数据集路径。
 
@@ -54,15 +64,15 @@ export CUDA_VISIBLE_DEVICES=0
 使用 `UNITREE_G1_SONIC` 对示范执行普通行为克隆（SFT）。以下步数和批大小是训练示例，输出目录用于后续推理及接管数据微调。
 
 ```bash
-USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=64 \
-DATALOADER_NUM_WORKERS=2 MAX_STEPS=25583 SAVE_STEPS=2000 \
+USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=96 \
+DATALOADER_NUM_WORKERS=2 MAX_STEPS=55583 SAVE_STEPS=5000 \
 EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
 bash examples/finetune.sh \
   --base-model-path /home/Isaac-GR00T/models/GR00T-N1.7-3B \
-  --dataset-path /home/GR00T-WholeBodyControl/outputs/throw_trash_into_bin_dataset \
+  --dataset-path /home/GR00T-WholeBodyControl/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs \
   --embodiment-tag UNITREE_G1_SONIC \
-  --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_fullpass \
-  -- --gradient-accumulation-steps 2
+  --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs \
+  -- --gradient-accumulation-steps 1
 ```
 
 训练完成后，用该模型进行[阶段 3 同步采集与评分](gr00t_simulation.md#gr00t-sync-collect)。
@@ -86,7 +96,7 @@ python -m gear_sonic.scripts.grail_offline recovery \
 
 ### 重渲染、重评分与导出
 
-沿用同一个 `RUN_DIR`。接管后的轨迹需要自己的录像和 TD Advantage 分数。`--resume` 可继续未完成的渲染和评分。
+沿用同一个 `RUN_DIR`。接管后的轨迹需要自己的录像和 TD Advantage 分数。`--resume` 可继续未完成的渲染和评分。要导出 mesh 画面，在下方 `render` 命令加 `--no-3dgs`。切换模式后，渲染续跑会重新生成旧模式的录像。
 
 ```bash
 python -m gear_sonic.scripts.grail_offline render \

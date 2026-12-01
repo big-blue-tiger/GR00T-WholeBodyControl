@@ -14,6 +14,8 @@ from gear_sonic.utils.teleop.zmq.zmq_planner_sender import pack_pose_message
 
 from .episode import load_initial_pose, reset_scene
 from .observations import Observations
+from .offline_data import SUCCESS_DISTANCE_M, object_position_columns
+from .offline_task import OFFLINE_TASKS, describe_task, release_position_world
 from .plan import CarryPlannerConfig
 from .task import CarryTask
 from .transport import pack, socket, unpack
@@ -28,6 +30,13 @@ class GrailRuntime:
         self.cfg, self.manifest = env.grail_scene, env.grail_manifest
         self.seed = env.config["GRAIL_SEED"]
         self.rng = np.random.default_rng(self.seed)
+        self.episodes_per_object = env.episodes_per_object
+        self.total_episodes = (
+            len(env.object_keys) * self.episodes_per_object if self.episodes_per_object is not None else None
+        )
+        self.completed_episodes = 0
+        self.task_name = env.config.get("GRAIL_TASK_NAME")
+        self.task_profile = OFFLINE_TASKS[self.task_name] if self.task_name is not None else None
         self.duration = EPISODE_DURATION
         self.planner = CarryPlannerConfig(**self.cfg["planner"])
         self.observations = Observations(self.model, self.cfg, self.manifest["bps"])
@@ -66,6 +75,11 @@ class GrailRuntime:
         self.episode = 0
         self.sequence = 0
         self.last_report = time.monotonic()
+        if self.total_episodes is not None:
+            print(
+                f"[GRAIL] {len(env.object_keys)} objects × {self.episodes_per_object} episodes = "
+                f"{self.total_episodes}", flush=True,
+            )
         self.reset()
 
     def event(self, kind, **details):
@@ -77,8 +91,11 @@ class GrailRuntime:
             self.log.write(json.dumps(entry) + "\n")
         print("[GRAIL] " + json.dumps(entry), flush=True)
 
-    def reset(self):
-        if self.episode and self.env.grail_object_cycle:
+    def reset(self, *, finished=False):
+        if self.episode and self.env.grail_object_cycle and (
+            self.episodes_per_object is None
+            or (finished and self.completed_episodes % self.episodes_per_object == 0)
+        ):
             self.phase = "switching_object"
             return
         self.start_episode()
@@ -86,12 +103,29 @@ class GrailRuntime:
     def start_episode(self):
         self.episode += 1
         self.episode_id = f"{self.session}:{self.episode}"
+        scene_rng = self.rng
+        self.episode_metadata = {}
         # Keep the recovery scene fixed so changes between runs come from the
-        # sampled grasp pose. The regular carry reset still randomizes the scene.
-        scene_rng = self.rng if self.recovery is None else np.random.default_rng(self.seed)
+        # sampled grasp pose. A finite carry run uses the offline seed schedule.
+        if self.recovery is not None or self.total_episodes is not None:
+            seed = self.seed if self.recovery is not None else self.seed + self.completed_episodes
+            scene_rng = np.random.default_rng(seed)
+            self.episode_metadata["seed"] = seed
+        release_position = None
+        if self.task_profile is not None:
+            release_position = release_position_world(self.cfg, self.task_profile.release_position_scene)
         self.plan, details = reset_scene(
-            self.model, self.data, self.cfg, self.manifest, self.initial, scene_rng, self.planner
+            self.model, self.data, self.cfg, self.manifest, self.initial, scene_rng, self.planner,
+            release_position=release_position,
         )
+        if self.task_profile is not None:
+            self.episode_metadata.update(
+                task_name=self.task_name,
+                task=describe_task(self.task_profile.prompt, self.manifest["object_key"], self.plan.sparse[0, 1]),
+            )
+        self.object_position_columns = object_position_columns(self.model)
+        self.min_target_distance = float("inf")
+        self.update_target_distance()
         self.task = CarryTask(self.plan, self.planner.pickup_settle_s)
         self.observations.reset()
         if self.reward_value is not None:
@@ -110,7 +144,7 @@ class GrailRuntime:
         self.step_count = 0
         self.reported_events = set()
         if self.recovery is None:
-            self.event("reset", **details)
+            self.event("reset", **self.episode_metadata, **details)
             return
         if self.recovery_future is not None:
             self.recovery_future.cancel()
@@ -121,6 +155,29 @@ class GrailRuntime:
             self.prepare_recovery, self.data.qpos.copy(),
             self.data.mocap_pos.copy(), self.data.mocap_quat.copy(), details,
         )
+
+    def update_target_distance(self):
+        delta = self.data.qpos[self.object_position_columns] - self.plan.final_position
+        self.min_target_distance = min(self.min_target_distance, float(np.linalg.norm(delta)))
+
+    def finish_episode(self, *, timeout):
+        if self.reward_value is not None:
+            self.reward_value.finish_episode(self.episode, self.step_count + 1, timeout=timeout)
+        self.update_target_distance()
+        self.completed_episodes += 1
+        self.event(
+            "episode_end", **self.episode_metadata, task_events=self.task.events,
+            termination="timeout" if timeout else "fall",
+            completed_episodes=self.completed_episodes,
+            min_target_distance_m=self.min_target_distance,
+            label="success" if self.min_target_distance < SUCCESS_DISTANCE_M else "failure",
+        )
+        if self.completed_episodes == self.total_episodes:
+            self.phase = "complete"
+            self.event("collection_end", completed_episodes=self.completed_episodes,
+                       episodes_per_object=self.episodes_per_object)
+        else:
+            self.reset(finished=True)
 
     def prepare_recovery(self, qpos, mocap_pos, mocap_quat, reset_details):
         scratch = mujoco.MjData(self.model)
@@ -224,12 +281,16 @@ class GrailRuntime:
         )
 
     def before_step(self):
+        if self.phase == "complete":
+            return False
         if self.env.grail_object_cycle and self.scene_future is None:
             self.scene_future = self.reset_executor.submit(self.env.prepare_next_scene)
         if self.phase == "switching_object":
             if not self.scene_future.done():
                 return False
             scene = self.scene_future.result()
+            if scene is None and self.total_episodes is not None:
+                raise RuntimeError("GRAIL collection has no next prepared object before its quota is complete")
             if scene is not None:
                 if self.scene_data_future is None:
                     # Native viewer loading waits for the graphics thread. Keep
@@ -259,7 +320,7 @@ class GrailRuntime:
                 mujoco.mj_forward(self.model, self.data)
                 self.phase = "flushing"
                 self.reset_at = time.monotonic()
-                self.event("reset", episode_duration_s=self.duration, **details)
+                self.event("reset", episode_duration_s=self.duration, **self.episode_metadata, **details)
             return False
         now = time.monotonic()
         self.poll_action()
@@ -317,10 +378,7 @@ class GrailRuntime:
                 self.publish_observation()
             return False
         if self.data.time + 1e-9 >= self.duration:
-            if self.reward_value is not None:
-                self.reward_value.finish_episode(self.episode, self.step_count + 1, timeout=True)
-            self.event("episode_end", task_events=self.task.events)
-            self.reset()
+            self.finish_episode(timeout=True)
             return False
         policy_tick = self.data.time + 1e-9 >= self.next_tick
         if policy_tick:
@@ -329,6 +387,7 @@ class GrailRuntime:
             # describe the same current MuJoCo state.
             mujoco.mj_forward(self.model, self.data)
             self.step_count += 1
+            self.update_target_distance()
             contacts = self.observations.contact_forces(self.data)
             forces, table = contacts
             self.task.update(

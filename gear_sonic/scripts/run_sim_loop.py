@@ -54,8 +54,14 @@ def main(config: ArgsConfig):
     wbc_config["ENV_NAME"] = config.env_name
 
     if config.env_name == "grail":
+        from gear_sonic.utils.grail.offline_task import OFFLINE_TASKS
+
         if not config.dataset_dir or not config.initial_pose_file:
             raise ValueError("grail requires --dataset-dir and --initial-pose-file")
+        if config.task_name is not None and config.task_name not in OFFLINE_TASKS:
+            raise ValueError(f"Unknown GRAIL task {config.task_name!r}; choose from {', '.join(OFFLINE_TASKS)}")
+        if config.episodes_per_object is not None and config.episodes_per_object < 1:
+            raise ValueError("--episodes-per-object must be a positive integer")
         if config.sim_frequency != 200 or config.control_frequency != 50:
             raise ValueError("GRAIL requires 200 Hz physics / 50 Hz policy")
         if config.interface not in ("lo", "lo0"):
@@ -69,6 +75,9 @@ def main(config: ArgsConfig):
             GRAIL_INITIAL_POSE=config.initial_pose_file,
             GRAIL_DATASET_DIR=config.dataset_dir,
             GRAIL_OBJECT_KEY=config.object_key,
+            GRAIL_OBJECT_FORMAT=config.object_format,
+            GRAIL_TASK_NAME=config.task_name,
+            GRAIL_EPISODES_PER_OBJECT=config.episodes_per_object,
             GRAIL_CYCLE_OBJECTS=config.grail_cycle_objects,
             GRAIL_CACHE_DIR=config.grail_cache_dir,
             GRAIL_SEED=config.grail_seed,
@@ -82,6 +91,7 @@ def main(config: ArgsConfig):
 
     wbc_config.update(
         RENDER_BACKEND=config.render_backend,
+        NO_3DGS=config.no_3dgs,
         ISAAC_HEADLESS=config.isaac_headless,
         RENDER_FPS=config.render_fps,
         COMPARISON_CAMERA_PORT=config.comparison_camera_port,

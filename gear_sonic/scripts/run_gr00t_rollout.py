@@ -235,7 +235,7 @@ def collect(args, app, keys, check_stop):
             check_stop()
             scene_dir = objects_dir / key
             if key not in prepared:
-                prepare_scene(args, scene_dir, key)
+                prepare_scene(args, scene_dir, key, no_3dgs=args.no_3dgs)
                 prepared.add(key)
             model, scene, initial = load_environment_scene(scene_dir)
             env = OfflineEnvironment(
@@ -419,7 +419,7 @@ def prepare_pending_cases(args, pending, lock_fd):
             # Build at the same directory depth so the scene's relative asset paths stay valid.
             with TemporaryDirectory(dir=objects) as temporary:
                 staging = Path(temporary)
-                prepare_scene(args, staging, key)
+                prepare_scene(args, staging, key, no_3dgs=args.no_3dgs)
                 staging.rename(scene)
 
     for ep in pending:
@@ -456,6 +456,8 @@ def run_manifest(args):
     checkpoint = checkpoint_identity(args.checkpoint)
     identity = dict(manifest_sha256=json_digest(manifest), checkpoint=checkpoint,
                     decoder_sha256=digest_file(args.decoder_model), steps=args.steps, task=args.task)
+    if args.no_3dgs:
+        identity.update(no_3dgs=True, mesh_red_bin=True)
     keys = collection_objects(args.dataset_dir, (ep["object_key"] for ep in episodes), args.cache_dir)
     if not args.resume:
         args.output.mkdir(parents=True)
@@ -511,6 +513,8 @@ def main():
         "--initial-pose", type=Path, default=ROOT / "gear_sonic/config/grail/carry_initial_pose.json",
     )
     parser.add_argument("--scene-config", type=Path, default=ROOT / "gear_sonic/config/grail/apple_2.yaml")
+    parser.add_argument("--no-3dgs", action="store_true",
+                        help="Render the tabletop, floor and red bin box without 3DGS")
     parser.add_argument(
         "--robot-scene", type=Path, default=ROOT / "gear_sonic/data/robot_model/model_data/g1/scene_43dof.xml",
     )

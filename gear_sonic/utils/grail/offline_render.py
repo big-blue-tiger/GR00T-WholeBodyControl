@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 VISUAL_CONFIG = dict(
@@ -151,14 +152,16 @@ def run_children(jobs, directory, name):
                 process.wait()
 
 
-def scene_assets(scene_path):
+def scene_assets(scene_path, *, no_3dgs=False):
     """Resolve scene-relative assets and dataset-relative object dependencies."""
+    from gear_sonic.utils.mujoco_sim.isaac_background import render_scene_config
+
     scene = json.loads(scene_path.read_text())
     manifest = scene["manifest"]
     source = scene_path.parent / manifest["source"]
     dataset = source.parent.parent  # object_usd/<object-key>.usd
     dependencies = [dataset / name for name in manifest["dependencies"]]
-    background = scene["config"].get("isaac_scene")
+    background = render_scene_config(scene["config"], no_3dgs=no_3dgs)
     if background and background.get("enabled"):
         asset = (scene_path.parent / background["asset_path"]).resolve()
         background["asset_path"] = str(asset)
@@ -171,7 +174,7 @@ def scene_assets(scene_path):
     return source, dependencies, background
 
 
-def render_identity(paths, requested, encode_workers, gpu):
+def render_identity(paths, requested, encode_workers, gpu, *, no_3dgs=False):
     """Fingerprint assets and implementation without launching a renderer."""
     from importlib import metadata
 
@@ -188,7 +191,7 @@ def render_identity(paths, requested, encode_workers, gpu):
         ROBOT_MJCF,
     }
     for scene_path in scene_paths:
-        source, dependencies, background = scene_assets(scene_path)
+        source, dependencies, background = scene_assets(scene_path, no_3dgs=no_3dgs)
         assets.update(path.resolve() for path in [source, *dependencies])
         if background and background.get("enabled"):
             assets.add(Path(background["asset_path"]).resolve())
@@ -210,7 +213,7 @@ def render_identity(paths, requested, encode_workers, gpu):
                         for name in ("isaacsim", "isaacsim-kernel", "isaacsim-replicator")},
         python=sys.prefix,
         scene=next(iter(scene_hashes.values())) if len(scene_hashes) == 1 else scene_hashes,
-        config=VISUAL_CONFIG,
+        config=dict(VISUAL_CONFIG, no_3dgs=no_3dgs),
         requested=requested,
         encode_workers=encode_workers,
         assets={os.path.relpath(p, scene_root): digest_file(p) for p in assets},
@@ -235,8 +238,8 @@ def render(args):
                 raise FileExistsError(f"Video already exists: {video}; use --resume, --overwrite, or a new --output")
     gpu = gpu_info()
     selected = dict(mode="isolated", envs=1, processes=min(args.render_envs, len(paths)))
-    identity = render_identity(paths, args.render_envs, args.encode_workers, gpu)
-    config = dict(VISUAL_CONFIG, **selected, selection_key=config_fingerprint(identity))
+    identity = render_identity(paths, args.render_envs, args.encode_workers, gpu, no_3dgs=args.no_3dgs)
+    config = dict(identity["config"], **selected, selection_key=config_fingerprint(identity))
     fingerprint = config_fingerprint(config)
     atomic_json(output / "render_selection.json",
                 dict(key=config["selection_key"], identity=identity, selected=selected))
@@ -309,7 +312,7 @@ def render_episodes(visual, job, pool, scene_path):
             directory = Path(path).parent
             episode_scene = (directory / meta["scene"]).resolve()
             if episode_scene != scene_path:
-                source, _, _ = scene_assets(episode_scene)
+                source, _, _ = scene_assets(episode_scene, no_3dgs=True)
                 model = load_replay_model((directory / meta["model"]).resolve())
                 visual.scene.set_object(model, source)
                 scene_path = episode_scene
@@ -353,12 +356,16 @@ def render_episodes(visual, job, pool, scene_path):
 
 def run_jobs(job):
     sys.argv[:] = sys.argv[:1]
+    portable_root = os.environ.get("GRAIL_KIT_PORTABLE_ROOT")
+    if portable_root:
+        sys.argv.extend(("--portable-root", portable_root))
     os.environ.setdefault("MUJOCO_GL", "egl")
     from gear_sonic.utils.mujoco_sim.render_worker import create_camera_app
 
     boot_started = time.perf_counter()
     app = create_camera_app()
     visual = None
+    textures = TemporaryDirectory(dir=job["output"])
     try:
         from concurrent.futures import ProcessPoolExecutor
         import multiprocessing as mp
@@ -372,10 +379,10 @@ def run_jobs(job):
         meta = json.loads(first.read_text())
         scene_path = (first.parent / meta["scene"]).resolve()
         model_path = (first.parent / meta["model"]).resolve()
-        source, _, background = scene_assets(scene_path)
+        source, _, background = scene_assets(scene_path, no_3dgs=job["render_config"].get("no_3dgs", False))
         model = load_replay_model(model_path)
         visual = IsaacVisual(
-            app, model, job["output"], background, source, model_path=model_path, model_loader=load_replay_model,
+            app, model, textures.name, background, source, model_path=model_path, model_loader=load_replay_model,
         )
         job["startup_s"] = booted - boot_started
         job["scene_load_s"] = time.perf_counter() - booted
@@ -389,6 +396,7 @@ def run_jobs(job):
             traceback.print_exc()
         if visual is not None:
             visual.close()
+        textures.cleanup()
         # Kit's fast shutdown exits the interpreter; report failures before closing it.
         if failed:
             sys.stdout.flush()

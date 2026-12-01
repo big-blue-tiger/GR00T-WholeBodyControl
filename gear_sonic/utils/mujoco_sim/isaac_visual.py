@@ -13,7 +13,7 @@ import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade
 
 from .isaac_background import BackgroundRenderer, uses_layered_rendering
-from .scene_visual import SceneVisual, add_gaussian_scene, add_occlusion_proxy
+from .scene_visual import SceneVisual, add_gaussian_scene, add_occlusion_proxy, add_red_bin
 
 
 ROBOT_SUBTREE = "/g1_29dof_with_hand_rev_1_0"
@@ -256,7 +256,9 @@ class IsaacVisual:
             if layered:
                 add_occlusion_proxy(stage, scene_config)
             else:
-                self._add_ground(stage, model, initial, texture_dir, visible=show_colliders)
+                ground_z = self._add_ground(stage, model, initial, texture_dir, visible=show_colliders)
+                if not has_gaussians and scene_config and scene_config.get("red_bin_target") is not None:
+                    add_red_bin(stage, scene_config, ground_z)
         light = UsdLux.DomeLight.Define(stage, "/DomeLight")
         light.CreateIntensityAttr(1000)
         self.puppet.update(initial)
@@ -322,6 +324,7 @@ class IsaacVisual:
         self._ground_material(floor, model, floor_id, texture_dir)
         floor.AddTransformOp().Set(Gf.Matrix4d(world_matrix(
             initial.geom_xpos[floor_id], initial.geom_xmat[floor_id]).T.tolist()))
+        return initial.geom_xpos[floor_id, 2]
 
     def _ground_material(self, floor, model, floor_id, texture_dir):
         """Reuse the compiled MuJoCo checker pixels and repeats per metre."""

@@ -93,6 +93,21 @@ class SceneVisual:
             op.Set(Gf.Matrix4d(matrix.T.tolist()))
 
 
+def add_red_bin(stage, config, ground_z):
+    # Approximate the scanned rim with a solid box centered below the release target.
+    width, depth, height = 0.37, 0.25, 0.48
+    w, *xyz = config["quaternion_wxyz"]
+    orientation = Gf.Quatd(w, Gf.Vec3d(*xyz))
+    target = Gf.Rotation(orientation).TransformDir(Gf.Vec3d(*config["red_bin_target"]))
+    x, y, _ = target + Gf.Vec3d(*config["translation"])
+    cube = UsdGeom.Cube.Define(stage, "/Task/RedBin")
+    cube.CreateSizeAttr(1.0)
+    cube.CreateDisplayColorAttr([Gf.Vec3f(0.8, 0.015, 0.015)])
+    cube.AddTranslateOp().Set(Gf.Vec3d(x, y, float(ground_z) + height / 2))
+    cube.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(orientation)
+    cube.AddScaleOp().Set(Gf.Vec3f(width, depth, height))
+
+
 def add_gaussian_scene(stage, config):
     """Reference the visual background and return its render settings."""
     asset = Path(config["asset_path"])

@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from gear_sonic.utils.grail.checkpoints import DEFAULT_CHECKPOINT
-from gear_sonic.utils.grail.offline_task import DEFAULT_TASK_TEMPLATE
+from gear_sonic.utils.grail.offline_task import DEFAULT_TASK_TEMPLATE, OFFLINE_TASKS
 
 ROOT = Path(__file__).resolve().parents[2]
 GRAIL_ASSETS = ROOT / "gear_sonic/data/grail"
@@ -27,13 +27,18 @@ def parser():
     p = commands.add_parser("collect", help="record complete simulation-clock episodes")
     p.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT,
                    help=".pt file or directory (newest complete .pt)")
-    p.add_argument("--dataset-dir", type=Path, default=GRAIL_ASSETS / "100obj")
+    p.add_argument("--object-asset-dir", "--dataset-dir", dest="dataset_dir", type=Path,
+                   default=GRAIL_ASSETS / "100obj",
+                   help="GRAIL asset dataset containing object_usd/ and bps/ (default: 100obj)")
+    p.add_argument("--object-format", choices=("usd", "obj"), default="usd",
+                   help="enumerate objects from source USD or preconverted OBJ assets (default: usd)")
     p.add_argument("--initial-pose", type=Path, default=ROOT / "gear_sonic/config/grail/carry_initial_pose.json")
     p.add_argument("--scene-config", type=Path, default=ROOT / "gear_sonic/config/grail/apple_2.yaml")
     p.add_argument("--robot-scene", type=Path, default=ROOT / "gear_sonic/data/robot_model/model_data/g1/scene_43dof.xml")
     p.add_argument("--object-key", action="append",
                    help="select an object; repeat for a subset (default: all dataset objects)")
-    p.add_argument("--cache-dir", type=Path, help="override the preconverted asset directory")
+    p.add_argument("--cache-dir", type=Path,
+                   help="override the preconverted asset directory (uses dataset object_obj/ when available)")
     p.add_argument("--decoder-model", type=Path, default=ROOT / "gear_sonic_deploy/policy/grail_model/model_decoder_grail.onnx")
     p.add_argument("--decoder-executable", type=Path, default=DECODER_EXECUTABLE)
     p.add_argument("--output", type=Path, required=True)
@@ -45,8 +50,11 @@ def parser():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--threads", type=int, default=1)
-    p.add_argument("--task", default=DEFAULT_TASK_TEMPLATE,
-                   help="episode task text with optional {object} and {turn} placeholders")
+    task = p.add_mutually_exclusive_group()
+    task.add_argument("--task-name", choices=OFFLINE_TASKS,
+                      help="named task defining the release target and episode prompt")
+    task.add_argument("--task", default=DEFAULT_TASK_TEMPLATE,
+                      help="custom episode prompt with optional {object} and {turn} placeholders")
     p.add_argument("--no-release-override", action="store_true",
                    help="Disable forced-open hands and latent hold on release requests")
     commands.add_parser("benchmark", parents=[p], add_help=False,
@@ -76,6 +84,7 @@ def parser():
     p.add_argument("--render-envs", type=positive_int, default=1,
                    help="concurrent replay jobs, each using two Isaac processes with layered rendering (default: 1)")
     p.add_argument("--encode-workers", type=positive_int, default=4)
+    p.add_argument("--no-3dgs", action="store_true", help="Render the tabletop, floor and red bin box without 3DGS")
     existing = p.add_mutually_exclusive_group()
     existing.add_argument("--overwrite", action="store_true", help="render all episodes again, replacing existing videos")
     existing.add_argument("--resume", action="store_true", help="skip completed episodes and regenerate unfinished output")

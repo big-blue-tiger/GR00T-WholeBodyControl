@@ -13,6 +13,14 @@ class BackgroundRenderError(RuntimeError):
     pass
 
 
+def render_scene_config(config, *, no_3dgs=False):
+    """Keep the scan placement available for the mesh scene's red bin."""
+    background = config.get("isaac_scene")
+    if not background or (background.get("enabled") and not no_3dgs):
+        return background
+    return dict(background, enabled=False, red_bin_target=config.get("offline_release_position_scene"))
+
+
 def uses_layered_rendering(scene_config):
     return bool(
         scene_config and scene_config.get("enabled") and scene_config.get("occlusion_proxy")

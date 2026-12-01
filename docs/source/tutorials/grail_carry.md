@@ -15,14 +15,25 @@
 
 ```bash
 conda activate gr00t-sim
-POLICY_BACKEND=grail DEVICE=cuda:0 bash gear_sonic/scripts/run_grail_carry.sh
+POLICY_BACKEND=grail DEVICE=cuda:0 bash gear_sonic/scripts/run_grail_carry.sh \
+  --object-asset-dir gear_sonic/data/grail/10obj --object-format usd \
+  --task-name throw_trash_into_bin --episodes-per-object 70 --no-3dgs
 ```
 
 仿真和 GRAIL 策略在独立进程中交换观测与动作。Decoder 就绪后，在它的窗口按 **`]`**，再按 **Enter** 开始。Isaac 和 MuJoCo 相机窗口显示执行画面，仿真窗口显示 Reward、Value 和 TD Advantage。
 
-默认从 `1600obj` 的皂液瓶开始，回合结束后轮换物体。用 `OBJECT_KEY` 选起始物体，用 `CHECKPOINT` 指定 GRAIL 权重。水蜜桃瓶示例可用 `run_grail_carry_peach_bottle.sh` 启动。桌面遮挡由 `gear_sonic/config/grail/apple_2.yaml` 的场景配置控制。
+本例从 `10obj` 读取 10 个物体，各完成 70 回合，共 700 回合。每个物体跑满配额后换到下一个，仿真跑完即退出。回合顺序按资产名排序，种子从 42 开始逐回合递增，与[离线采集示例](grail_offline.md#grail-demo-train)一致。跌倒会结束当前回合并计入配额，手动重置会重跑当前配额。用 `OBJECT_KEY` 可选择起始物体，用 `CHECKPOINT` 可指定 GRAIL 权重。
 
-回合写入 `outputs/grail-episodes.jsonl`，仿真日志写入 `outputs/grail-simulation.log`。仿真、Policy 和 Decoder 窗口按 **Ctrl+C** 退出，相机窗口按 **Q**。
+| 参数 | 用途 |
+|---|---|
+| `--object-asset-dir` | 资产目录。采集自动使用目录内的 `object_obj/` 预转换资产。 |
+| `--object-format` | `usd` 从原始 USD 枚举，`obj` 从预转换目录枚举。仿真仍需要该物体的 BPS、预转换 OBJ 和 Isaac 使用的原始 USD。 |
+| `--task-name` | 加载与离线采集共用的任务定义。`throw_trash_into_bin` 固定释放目标在红桶上方，并按回合生成包含物体名称和转向的 prompt，写入回合日志。 |
+| `--no-3dgs` | Isaac 使用桌面和地面 mesh，并在红桶释放目标正下方显示约 **37 × 25 × 48 厘米**的贴地红色长方体。该模式可以省去 3DGS 背景资产。 |
+
+完成回合的 `episode_end` 记录写入 `outputs/grail-episodes.jsonl`，其中包含任务、种子、结束原因和结果。仿真日志写入 `outputs/grail-simulation.log`。仿真、Policy 和 Decoder 窗口可按 **Ctrl+C** 退出，相机窗口按 **Q**。
+
+直接运行启动脚本时，默认从 `1600obj` 的皂液瓶开始持续轮换。水蜜桃瓶示例可用 `run_grail_carry_peach_bottle.sh` 启动，也支持 `--no-3dgs`。
 
 ### 抓握失败恢复测试
 

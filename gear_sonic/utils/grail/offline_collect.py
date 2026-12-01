@@ -15,7 +15,9 @@ import msgpack
 import numpy as np
 import zmq
 
+from .assets import collection_objects as collection_objects
 from .offline_sim import simulation_worker
+from .offline_task import OFFLINE_TASKS, release_position_world
 
 
 def json_default(value):
@@ -102,31 +104,30 @@ class Decoder:
         self.directory.cleanup()
 
 
-def build_offline_scene(args, object_key):
-    from .observations import rotation
+def build_offline_scene(args, object_key, *, task=None):
     from .scene import build_scene
 
     model, config, manifest = build_scene(
         args.robot_scene.resolve(), args.scene_config.resolve(),
         args.dataset_dir, object_key, args.cache_dir,
     )
-    background = config.get("isaac_scene", {})
-    release_position = config.get("offline_release_position_scene")
+    release_position = (
+        task.release_position_scene if task else config.get("offline_release_position_scene")
+    )
     if release_position is not None:
-        release_position = np.asarray(release_position, dtype=float)
-        if release_position.shape != (3,) or not np.isfinite(release_position).all():
-            raise ValueError("offline_release_position_scene requires three finite metre values")
-        release_position = (
-            rotation(background["quaternion_wxyz"]) @ release_position + background["translation"]
-        ).tolist()
+        release_position = release_position_world(config, release_position)
     return model, config, manifest, release_position
 
 
-def prepare_scene(args, output, object_key):
+def prepare_scene(args, output, object_key, *, no_3dgs=False):
     import mujoco
 
-    model, config, manifest, release_position = build_offline_scene(args, object_key)
+    task_name = getattr(args, "task_name", None)
+    task = OFFLINE_TASKS[task_name] if task_name is not None else None
+    model, config, manifest, release_position = build_offline_scene(args, object_key, task=task)
     background = config.get("isaac_scene", {})
+    if no_3dgs and background:
+        background["enabled"] = False
     if "asset_path" in background:
         background["asset_path"] = os.path.relpath(background["asset_path"], output)
     manifest["source"] = os.path.relpath(manifest["source"], output)
@@ -139,29 +140,16 @@ def prepare_scene(args, output, object_key):
         config=config, manifest=manifest, fps=50, width=640, height=480,
         initial_pose=os.path.relpath(args.initial_pose, output),
         checkpoint=os.path.relpath(args.checkpoint, output),
-        decoder=os.path.relpath(args.decoder_model, output), task=args.task,
+        decoder=os.path.relpath(args.decoder_model, output), task=task.prompt if task else args.task,
         scene_config=os.path.relpath(args.scene_config, output), object_key=object_key,
         release_position=release_position, release_override=not args.no_release_override,
         mujoco_version=mujoco.__version__,
     )
+    if task_name is not None:
+        scene["task_name"] = task_name
     output.mkdir(parents=True, exist_ok=True)
     mujoco.mj_saveModel(model, str(output / "model.mjb"))
     (output / "scene.json").write_text(json.dumps(scene, default=json_default, indent=2))
-
-
-def collection_objects(dataset_dir, requested, cache_dir):
-    from .assets import prepared_directory, prepared_object_keys
-
-    keys = list(dict.fromkeys(requested or sorted(
-        path.stem for path in (dataset_dir / "object_usd").glob("*.usd") if path.is_file()
-    )))
-    if not keys:
-        raise ValueError(f"no USD objects in {dataset_dir / 'object_usd'}")
-    missing = set(keys).difference(prepared_object_keys(dataset_dir, cache_dir))
-    if missing:
-        cache = prepared_directory(dataset_dir, cache_dir)
-        raise FileNotFoundError(f"Missing USD, BPS or prepared assets in {cache}: {', '.join(sorted(missing))}")
-    return keys
 
 
 def receive(connection):
@@ -174,7 +162,10 @@ def receive(connection):
 def collect(args):
     from .checkpoints import resolve_checkpoint
 
-    keys = collection_objects(args.dataset_dir, args.object_key, args.cache_dir)
+    object_format = getattr(args, "object_format", "usd")
+    keys = collection_objects(args.dataset_dir, args.object_key, args.cache_dir, object_format=object_format)
+    task_name = getattr(args, "task_name", None)
+    task = OFFLINE_TASKS[task_name] if task_name is not None else None
     episodes_per_object = args.episodes_per_object
     num_episodes = len(keys) * episodes_per_object
     if min(args.num_envs, args.cpu_workers, episodes_per_object) < 1 or num_episodes < args.num_envs:
@@ -191,9 +182,11 @@ def collect(args):
     output.mkdir(parents=True, exist_ok=True)
     scene_dirs = {key: output / "objects" / key if len(keys) > 1 else output for key in keys}
     if len(keys) > 1:
-        index = dict(task=args.task, episodes_per_object=episodes_per_object, objects={
+        index = dict(task=task.prompt if task else args.task, episodes_per_object=episodes_per_object, objects={
             key: str((directory / "scene.json").relative_to(output)) for key, directory in scene_dirs.items()
         })
+        if task_name is not None:
+            index["task_name"] = task_name
         (output / "scene.json").write_text(json.dumps(index, indent=2))
     prepared = set()
 

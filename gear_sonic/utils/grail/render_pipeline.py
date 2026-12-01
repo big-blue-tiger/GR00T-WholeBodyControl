@@ -70,19 +70,25 @@ def _reference_camera_model():
 
 @lru_cache(maxsize=1)
 def load_replay_model(path):
-    """Apply the current RGB calibration to snapshots with the old stock camera."""
+    """Use the current RGB framing when replaying stock head cameras."""
     import mujoco
 
     model = mujoco.MjModel.from_binary_path(str(path))
     camera_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "head_camera")
     if camera_id < 0:
         return model
+    reference = _reference_camera_model()
     if (not model.cam_sensorsize[camera_id].any()
             and model.body(model.cam_bodyid[camera_id]).name == "torso_link"
             and np.allclose(model.cam_pos[camera_id], [0.06, 0.0, 0.45], rtol=0, atol=1e-9)):
-        reference = _reference_camera_model()
         for field in ("cam_pos", "cam_quat", "cam_fovy", "cam_resolution", "cam_sensorsize", "cam_intrinsic"):
             getattr(model, field)[camera_id] = getattr(reference, field)[0]
+    elif (np.allclose(model.cam_pos[camera_id], reference.cam_pos[0], rtol=0, atol=1e-9)
+          and np.array_equal(model.cam_resolution[camera_id], reference.cam_resolution[0])
+          and np.array_equal(model.cam_sensorsize[camera_id], reference.cam_sensorsize[0])
+          and np.allclose(model.cam_intrinsic[camera_id, 2:], reference.cam_intrinsic[0, 2:], rtol=0, atol=1e-9)):
+        model.cam_fovy[camera_id] = reference.cam_fovy[0]
+        model.cam_intrinsic[camera_id, :2] = reference.cam_intrinsic[0, :2]
     return model
 
 

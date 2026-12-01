@@ -7,7 +7,7 @@ import mujoco
 
 from gear_sonic.utils.mujoco_sim.base_sim import DefaultEnv
 
-from .assets import prepared_object_keys
+from .assets import collection_objects, prepared_object_keys
 from .runtime import GrailRuntime
 from .scene import build_scene
 
@@ -52,14 +52,37 @@ class GrailEnv(DefaultEnv):
             cache_dir=str(Path(cache_dir).resolve()) if cache_dir is not None else None,
         )
         object_key = self.config["GRAIL_OBJECT_KEY"]
+        cycling = self.config.get("GRAIL_CYCLE_OBJECTS")
+        self.episodes_per_object = self.config.get("GRAIL_EPISODES_PER_OBJECT")
+        object_format = self.config.get("GRAIL_OBJECT_FORMAT", "usd")
+        dataset_dir = Path(self.scene_inputs["dataset_dir"])
+        cache_dir = self.scene_inputs["cache_dir"]
+        if cycling and self.episodes_per_object is not None:
+            keys = collection_objects(dataset_dir, None, cache_dir, object_format=object_format)
+        elif cycling or object_key is None:
+            keys = prepared_object_keys(dataset_dir, cache_dir, object_format=object_format)
+            if not keys:
+                raise ValueError(f"No prepared GRAIL objects in {dataset_dir}")
+        else:
+            keys = [object_key]
+
+        if object_key is None:
+            preferred = "pickup_table__alcohol_4__000"
+            if self.episodes_per_object is not None:
+                preferred = keys[0]
+            elif cycling and dataset_dir.name == "1600obj":
+                preferred = "pickup_table__soap_dispenser_0__001"
+            object_key = preferred if preferred in keys else keys[0]
+        if cycling:
+            if object_key not in keys:
+                raise ValueError(f"Starting object {object_key!r} is not prepared in {dataset_dir}")
+            start = keys.index(object_key)
+            self.object_keys = keys[start:] + keys[:start]
+        else:
+            self.object_keys = [object_key]
         model, self.grail_scene, self.grail_manifest = build_scene(
             object_key=object_key, **self.scene_inputs
         )
-        self.object_keys = []
-        if self.config.get("GRAIL_CYCLE_OBJECTS"):
-            self.object_keys = prepared_object_keys(
-                self.scene_inputs["dataset_dir"], self.scene_inputs["cache_dir"]
-            )
         self.grail_object_cycle = (
             dict(object_key=object_key, scene_inputs=self.scene_inputs)
             if len(self.object_keys) > 1 else None
@@ -68,6 +91,10 @@ class GrailEnv(DefaultEnv):
 
     def prepare_next_scene(self):
         current = self.object_keys.index(self.grail_manifest["object_key"])
+        if self.episodes_per_object is not None:
+            if current + 1 < len(self.object_keys):
+                return build_scene(object_key=self.object_keys[current + 1], **self.scene_inputs)
+            return None
         for key in self.object_keys[current + 1:] + self.object_keys[:current]:
             try:
                 return build_scene(object_key=key, **self.scene_inputs)
@@ -103,12 +130,18 @@ class GrailEnv(DefaultEnv):
         if self.grail.scene_data_future is None:
             super().update_viewer()
 
+    @property
+    def collection_complete(self):
+        return self.grail.phase == "complete"
+
     def reset(self):
         if hasattr(self, "grail"):
-            monitor = self.grail.reward_value
-            if monitor is not None and self.grail.phase == "running" and getattr(self, "fall", False):
-                monitor.finish(self.grail.episode, self.grail.step_count + 1, timeout=False)
+            if self.grail.phase in ("switching_object", "complete"):
+                return
             self.grail.event("reset_requested")
-            self.grail.reset()
+            if self.grail.phase == "running" and getattr(self, "fall", False):
+                self.grail.finish_episode(timeout=False)
+            else:
+                self.grail.reset()
         else:
             super().reset()

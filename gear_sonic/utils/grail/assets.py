@@ -21,20 +21,43 @@ def prepared_directory(dataset_dir, cache_dir=None):
     if cache_dir is not None:
         return Path(cache_dir).resolve()
     dataset_dir = Path(dataset_dir).resolve()
-    if dataset_dir.name in ("100obj", "1600obj"):
+    if dataset_dir.name in ("100obj", "1600obj") or (dataset_dir / "object_obj").is_dir():
         return dataset_dir / "object_obj"
     return PREPARED_ASSETS / dataset_dir.name
 
 
-def prepared_object_keys(dataset_dir, cache_dir=None):
+def object_inventory(dataset_dir, cache, object_format):
+    if object_format == "usd":
+        source = dataset_dir / "object_usd"
+        return source, {path.stem for path in source.glob("*.usd") if path.is_file()}
+    if object_format == "obj":
+        return cache, {path.parent.name for path in cache.glob("*/latest.json") if path.is_file()}
+    raise ValueError(f"Unsupported object format: {object_format}")
+
+
+def prepared_object_keys(dataset_dir, cache_dir=None, *, object_format="usd"):
     root = Path(dataset_dir).resolve()
     cache = prepared_directory(root, cache_dir)
+    _, available = object_inventory(root, cache, object_format)
     return sorted(
-        usd.stem for usd in (root / "object_usd").glob("*.usd")
-        if usd.is_file()
-        and (root / "bps" / f"{usd.stem}.npy").is_file()
-        and (cache / usd.stem / "latest.json").is_file()
+        key for key in available
+        if (root / "object_usd" / f"{key}.usd").is_file()
+        and (root / "bps" / f"{key}.npy").is_file()
+        and (cache / key / "latest.json").is_file()
     )
+
+
+def collection_objects(dataset_dir, requested, cache_dir, *, object_format="usd"):
+    root = Path(dataset_dir).resolve()
+    cache = prepared_directory(root, cache_dir)
+    source, available = object_inventory(root, cache, object_format)
+    keys = list(dict.fromkeys(requested or sorted(available)))
+    if not keys:
+        raise ValueError(f"no {object_format.upper()} objects in {source}")
+    missing = set(keys).difference(prepared_object_keys(root, cache, object_format=object_format))
+    if missing:
+        raise FileNotFoundError(f"Missing USD, BPS or prepared assets in {cache}: {', '.join(sorted(missing))}")
+    return keys
 
 
 def asset_paths(dataset_dir, object_key):

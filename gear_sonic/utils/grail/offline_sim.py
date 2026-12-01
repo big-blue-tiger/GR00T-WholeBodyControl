@@ -276,6 +276,8 @@ class OfflineEnvironment:
                 task_events=self.task.events, reset=self.reset_details, command_joint_names=COMMAND_NAMES,
                 **result,
             )
+            if "task_name" in self.scene:
+                metadata["task_name"] = self.scene["task_name"]
         else:
             if self.recovery["regrasp"]:
                 self.recovery["task_events"] = self.task.events

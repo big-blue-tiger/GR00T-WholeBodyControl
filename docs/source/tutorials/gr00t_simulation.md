@@ -1,6 +1,6 @@
 # GR00T 红桶任务采集与在线推理
 
-在 `yuguanchao_gr00t_sim1` 容器里运行 GR00T 和仿真。本地可通过 SSH 查看异步预览。首次使用先准备 `gr00t-sim`、`gr00t-n17`、红桶场景、`100obj` 物体资产和离线 decoder。[环境与资产配置](../getting_started/grail_environment.md)
+在 `yuguanchao_gr00t_sim1` 容器里运行 GR00T 和仿真。本地可通过 SSH 查看异步预览。首次使用先准备 `gr00t-sim`、`gr00t-n17`、`100obj` 物体资产和离线 decoder。默认渲染需要红桶扫描场景。[环境与资产配置](../getting_started/grail_environment.md)
 
 (gr00t-sync-collect)=
 ## 3. GR00T 离线同步推理、采集与评分
@@ -41,6 +41,8 @@ POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" OUTPUT_DIR="$RUN_DIR" \
 ```
 
 两个终端使用相同的模型路径。先试采一回合时，去掉 `--cycle-objects --num-envs 4` 即可运行默认物体的单回合。
+
+在启动命令末尾加 `--no-3dgs`，模型输入和采集录像都会使用 Isaac 渲染的桌面、地面和红色长方体。长方体的底面贴地，位于原红桶释放目标的正下方。使用评估清单和 `--resume` 时，沿用首次运行的渲染配置。此前使用无红色方块的 `--no-3dgs` 画面运行过的评估需要新建运行目录。
 
 `"$RUN_DIR/traces/"` 保存状态、动作、关节命令和标签，`"$RUN_DIR/renders/"` 保存 50 fps 第一人称录像与帧索引。仿真结束后，启动脚本将已完成的成功和失败回合导出到 `"$RUN_DIR/dataset/"`。`rollout_summary.json` 记录成功率和物体到释放目标的最近距离。
 
@@ -91,6 +93,8 @@ POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" \
 ```
 
 回合会持续轮换物体。在仿真终端按 **Ctrl+C** 结束，已完成的回合会自动导出到本次运行目录的 `dataset/`。
+
+在线命令也可在末尾加 `--no-3dgs`。实时预览、模型输入和回合录像都会显示 mesh 场景中的红色方块。
 
 ### 从本机看实时画面
 

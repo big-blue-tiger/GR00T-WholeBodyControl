@@ -9,8 +9,9 @@ from dataclasses import asdict, dataclass
 import os
 from pathlib import Path
 import subprocess
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
+import tyro
 import yaml
 
 from gear_sonic.utils.network.network_utils import resolve_interface
@@ -345,6 +346,9 @@ class SimLoopConfig(BaseConfig):
     render_backend: Literal["mujoco", "isaac", "both"] = "mujoco"
     """Camera renderer. Isaac/both automatically publish images in a separate process."""
 
+    no_3dgs: bool = False
+    """Render the tabletop, floor and red bin box in Isaac without the 3DGS background."""
+
     isaac_headless: bool = False
     """Hide the Isaac RTX image preview while continuing offscreen rendering."""
 
@@ -358,9 +362,16 @@ class SimLoopConfig(BaseConfig):
     scene_config: str = "gear_sonic/config/grail/apple_2.yaml"
     """GRAIL scene parameters: table, object orientation, contacts, robot and rendering."""
 
-    dataset_dir: Optional[str] = None
-    object_key: str = "pickup_table__alcohol_4__000"
+    dataset_dir: Annotated[Optional[str], tyro.conf.arg(aliases=("--object-asset-dir",))] = None
+    """GRAIL asset directory, including source USD and BPS."""
+    object_key: Optional[str] = None
     """GRAIL object asset basename; selects its USD, BPS and prepared cache."""
+    object_format: Literal["usd", "obj"] = "usd"
+    """Enumerate GRAIL objects from source USD or prepared OBJ assets."""
+    task_name: Optional[str] = None
+    """GRAIL task profile defining the release target and episode prompt."""
+    episodes_per_object: Optional[int] = None
+    """Complete this many GRAIL episodes per object, then stop after the last object."""
     grail_cycle_objects: bool = False
     """On reset, advance to the next prepared object in basename order."""
 

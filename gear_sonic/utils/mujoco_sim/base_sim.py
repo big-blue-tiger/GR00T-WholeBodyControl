@@ -79,6 +79,8 @@ class DefaultEnv:
                 "Warning: No camera configs provided, image publishing subprocess will not be started"
             )
             return
+        from .isaac_background import render_scene_config
+
         # Always exec a fresh interpreter: never fork initialized DDS/GL/native libraries.
         self.image_publish_process = StateRenderProcess(
             model=self.mj_model,
@@ -88,7 +90,9 @@ class DefaultEnv:
             camera_port=camera_port,
             comparison_camera_port=self.config.get("COMPARISON_CAMERA_PORT", 5559),
             headless=self.config.get("ISAAC_HEADLESS", False),
-            isaac_scene=getattr(self, "grail_scene", {}).get("isaac_scene"),
+            isaac_scene=render_scene_config(
+                getattr(self, "grail_scene", {}), no_3dgs=self.config.get("NO_3DGS", False),
+            ),
             isaac_object_asset=getattr(self, "grail_manifest", {}).get("source"),
             grail_object_cycle=getattr(self, "grail_object_cycle", None),
         )
@@ -654,6 +658,8 @@ class BaseSimulator:
                 last_step = step_start
 
                 self.sim_env.sim_step()
+                if getattr(self.sim_env, "collection_complete", False):
+                    break
                 published_at = self.sim_env.lowstate_published_at
                 if last_lowstate is not None:
                     max_lowstate_gap = max(max_lowstate_gap, published_at - last_lowstate)
