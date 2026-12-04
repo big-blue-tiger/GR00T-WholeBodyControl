@@ -120,10 +120,19 @@ def build_manifest(args):
     by_object = defaultdict(list)
     for index, row in enumerate(training):
         by_object[row["object_key"]].append((index, row["task"]))
-    keys = collection_objects(args.dataset_dir, by_object, args.cache_dir)
+    quota = getattr(args, "episodes_per_object", None)
+    keys = collection_objects(args.dataset_dir, by_object if quota is None else None, args.cache_dir)
+    if quota is not None:
+        missing = set(by_object) - set(keys)
+        if missing:
+            raise ValueError(f"Training objects missing from {args.dataset_dir}: {', '.join(sorted(missing))}")
+        by_object = {
+            key: [(object_index * quota + offset, None) for offset in range(quota)]
+            for object_index, key in enumerate(keys)
+        }
     initial = load_initial_pose(args.initial_pose)
     rng = np.random.default_rng(args.seed)
-    episodes = [None] * len(training)
+    episodes = [None] * sum(map(len, by_object.values()))
     for key in keys:
         model, config, asset, target = build_offline_scene(args, key)
         planner = CarryPlannerConfig(**config["planner"])
@@ -138,7 +147,8 @@ def build_manifest(args):
                     model, data, config, asset, initial, np.random.default_rng(seed), planner,
                     release_position=target,
                 )
-                if describe_task(DEFAULT_TASK_TEMPLATE, key, plan.sparse[0, 1]) != task:
+                prompt = describe_task(DEFAULT_TASK_TEMPLATE, key, plan.sparse[0, 1])
+                if task is not None and prompt != task:
                     continue
                 position = tuple(reset["object_initial"][:3])
                 if position in blocked_positions:
@@ -148,7 +158,7 @@ def build_manifest(args):
                 raise ValueError(f"Could not draw a new placement for episode {index} ({key}, {task})")
             used_seeds.add(seed)
             blocked_positions.add(position)
-            episodes[index] = dict(episode_index=index, object_key=key, task=task, seed=seed,
+            episodes[index] = dict(episode_index=index, object_key=key, task=prompt, seed=seed,
                                    object_initial=reset["object_initial"], robot_initial=data.qpos[:7].tolist(),
                                    release=reset["release"])
     if scene_identity(args) != inputs:

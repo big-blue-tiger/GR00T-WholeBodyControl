@@ -97,6 +97,7 @@ Documentation
    tutorials/isaac_rendering
    tutorials/grail_carry
    tutorials/gr00t_simulation
+   tutorials/hpc_gpu_reservation
    tutorials/grail_offline
    tutorials/gamepad
    tutorials/zmq

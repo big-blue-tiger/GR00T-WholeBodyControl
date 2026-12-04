@@ -18,6 +18,15 @@ def create_camera_app():
             # exists. Explicit RGB warm-up below provides the readiness check.
             pass
 
+    extra_args = [
+        "--/exts/omni.kit.renderer.core/present/enabled=false",
+        "--/rtx/ecoMode/enabled=false",
+        "--ext-folder", os.path.join(os.environ["ISAAC_PATH"], "extscache"),
+    ]
+    portable_root = os.environ.get("GRAIL_ISAAC_PORTABLE_ROOT")
+    if portable_root:
+        extra_args.extend(["--portable-root", portable_root])
+
     # Settings adapted from SIMPLE's split renderer (MIT, SIMPLE Authors 2025-2026).
     return CameraSimulationApp({
         "headless": True, "width": 640, "height": 480,
@@ -27,9 +36,8 @@ def create_camera_app():
         "anti_aliasing": 0,
         "create_new_stage": False,
         "disable_viewport_updates": True,
-        "extra_args": ["--/exts/omni.kit.renderer.core/present/enabled=false",
-                       "--/rtx/ecoMode/enabled=false",
-                       "--ext-folder", os.path.join(os.environ["ISAAC_PATH"], "extscache")],
+        "limit_cpu_threads": int(os.environ.get("GRAIL_ISAAC_CPU_THREADS", "32")),
+        "extra_args": extra_args,
     }, experience=str(Path(__file__).with_name("isaac_renderer.kit")))
 
 

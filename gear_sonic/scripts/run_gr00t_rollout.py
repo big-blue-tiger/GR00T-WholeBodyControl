@@ -155,8 +155,7 @@ def run_episode(env, visual, decoder, infer, encode, pending, *, synchronous=Fal
 
 
 def prepare_run(args):
-    from gear_sonic.utils.grail.assets import prepared_object_keys
-    from gear_sonic.utils.grail.offline_collect import collection_objects
+    from gear_sonic.utils.grail.assets import collection_objects, prepared_object_keys
     from gear_sonic.utils.grail.render_pipeline import atomic_json
 
     if args.cycle_objects and not args.object_key:
@@ -165,11 +164,23 @@ def prepare_run(args):
         keys = collection_objects(args.dataset_dir, args.object_key, args.cache_dir)
     if args.cycle_objects and len(keys) < 2:
         raise ValueError(f"--cycle-objects requires at least two distinct prepared objects in {args.dataset_dir}")
+    check_object_count(args, keys)
+    if args.all_objects:
+        from gear_sonic.utils.grail.rollout_manifest import checkpoint_identity
+
+        confirm_policy_server(args, checkpoint_identity(args.checkpoint))
+        print(f"[GR00T] {len(keys)} objects × {args.episodes_per_object} episodes = "
+              f"{len(keys) * args.episodes_per_object}", flush=True)
 
     traces = args.output / "traces"
     traces.mkdir(parents=True)
     atomic_json(traces / "scene.json", dict(task=args.task, policy="gr00t", objects=keys))
     return keys
+
+
+def check_object_count(args, keys):
+    if args.expected_objects is not None and len(keys) != args.expected_objects:
+        raise ValueError(f"Expected {args.expected_objects} objects in {args.dataset_dir}, found {len(keys)}")
 
 
 def assigned_object_runs(args, keys, worker_index):
@@ -242,7 +253,7 @@ def collect(args, app, keys, check_stop):
                 model, scene, initial, worker_index, traces, args.steps, scene_dir,
                 release_by_distance=False,
             )
-            source, _, background = scene_assets(scene_dir / "scene.json")
+            source, _, background = scene_assets(scene_dir / "scene.json", no_3dgs=args.no_3dgs)
             if visual is None:
                 visual = IsaacVisual(
                     app, model, work_dir, background, source, model_path=scene_dir / "model.mjb",
@@ -376,8 +387,6 @@ def run_simulation(args, keys):
         app = create_camera_app()
         signal.signal(signal.SIGTERM, interrupt)
         check_stop()
-        if keys is None:
-            keys = prepare_run(args)
         collect(args, app, keys, check_stop)
     except KeyboardInterrupt:
         print("[GR00T] Stopped. Completed episodes are ready to export.", flush=True)
@@ -442,7 +451,7 @@ def prepare_pending_cases(args, pending, lock_fd):
 
 
 def run_manifest(args):
-    from gear_sonic.utils.grail.offline_collect import collection_objects
+    from gear_sonic.utils.grail.assets import collection_objects
     from gear_sonic.utils.grail.offline_render import digest_file
     from gear_sonic.utils.grail.render_pipeline import atomic_json
     from gear_sonic.utils.grail.rollout_manifest import (
@@ -459,6 +468,7 @@ def run_manifest(args):
     if args.no_3dgs:
         identity.update(no_3dgs=True, mesh_red_bin=True)
     keys = collection_objects(args.dataset_dir, (ep["object_key"] for ep in episodes), args.cache_dir)
+    check_object_count(args, keys)
     if not args.resume:
         args.output.mkdir(parents=True)
     if not args.output.is_dir():
@@ -497,11 +507,17 @@ def main():
     parser.add_argument(
         "--model-dir", type=Path, required=True, help="Checkpoint used by the running policy server",
     )
-    parser.add_argument("--dataset-dir", type=Path, default=ROOT / "gear_sonic/data/grail/100obj")
-    parser.add_argument("--object-key", action="append")
+    parser.add_argument("--object-asset-dir", "--dataset-dir", dest="dataset_dir", type=Path,
+                        default=ROOT / "gear_sonic/data/grail/100obj",
+                        help="GRAIL asset directory containing object_usd/ and bps/ (default: 100obj)")
+    parser.add_argument("--expected-objects", type=int, help="Fail if the selected object count differs")
     parser.add_argument("--episode-manifest", type=Path, help="Frozen cases for synchronous evaluation")
     parser.add_argument("--resume", action="store_true", help="Continue a run using the same evaluation manifest")
-    parser.add_argument(
+    parser.add_argument("--object-key", action="append", help="Select one or more object keys")
+    objects = parser.add_mutually_exclusive_group()
+    objects.add_argument("--all-objects", action="store_true",
+                         help="Run the specified quota for every USD object, then exit")
+    objects.add_argument(
         "--cycle-objects", action="store_true",
         help=(
             "Cycle through prepared objects. Four parallel envs stop after "
@@ -525,7 +541,8 @@ def main():
     parser.add_argument(
         "--decoder-executable", type=Path, default=ROOT / "gear_sonic_deploy/target/release/grail_offline_decoder",
     )
-    parser.add_argument("--episodes-per-object", type=int, default=1)
+    parser.add_argument("--episodes-per-object", type=int, default=1,
+                        help="Number of episodes per selected object in a finite run (default: 1)")
     parser.add_argument("--duration", type=float, default=25.)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--task", default=DEFAULT_TASK_TEMPLATE)
@@ -536,32 +553,41 @@ def main():
         help="Sync waits for a new chunk every 10 control steps and records locally without live preview",
     )
     parser.add_argument(
-        "--num-envs", type=int, choices=(1, 4), default=1,
-        help="Number of parallel rollout processes sharing the policy server (4 requires sync)",
+        "--num-envs", type=int, default=1,
+        help="Parallel rollout processes (1 or 4 without a manifest; parallel runs require sync)",
     )
-    parser.add_argument("--worker-index", type=int, choices=range(4), help=argparse.SUPPRESS)
+    parser.add_argument("--worker-index", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.steps = round(args.duration * 50)
     if args.steps < 1 or abs(args.steps / 50 - args.duration) > 1e-9:
         parser.error("--duration must be a positive multiple of 0.02 seconds")
     if args.episodes_per_object < 1:
         parser.error("--episodes-per-object must be positive")
-    if args.num_envs == 4 and args.inference_mode != "sync":
-        parser.error("--num-envs 4 requires --inference-mode sync")
-    if args.worker_index is not None and args.worker_index >= args.num_envs:
-        parser.error("--worker-index must be smaller than --num-envs")
+    if args.expected_objects is not None and args.expected_objects < 1:
+        parser.error("--expected-objects must be positive")
+    if args.num_envs < 1:
+        parser.error("--num-envs must be positive")
+    if args.episode_manifest is None and args.num_envs not in (1, 4):
+        parser.error("--num-envs must be 1 or 4 without an episode manifest")
+    if args.num_envs > 1 and args.inference_mode != "sync":
+        parser.error("parallel rollout requires --inference-mode sync")
+    if args.worker_index is not None and not 0 <= args.worker_index < args.num_envs:
+        parser.error("--worker-index must be between 0 and --num-envs minus 1")
     if args.worker_index is not None and args.num_envs != 4 and args.episode_manifest is None:
         parser.error("--worker-index without a manifest requires --num-envs 4")
     if args.inference_mode == "async" and args.port == args.preview_port:
         parser.error("policy and preview ports must be distinct in async mode")
     if args.cycle_objects and args.episodes_per_object != 1:
         parser.error("--cycle-objects requires one episode per object per pass")
+    if args.all_objects and args.object_key:
+        parser.error("--all-objects cannot be combined with --object-key")
     if args.episode_manifest is not None:
-        if args.inference_mode != "sync" or args.cycle_objects or args.object_key or args.episodes_per_object != 1:
+        if (args.inference_mode != "sync" or args.cycle_objects or args.all_objects or args.object_key
+                or args.episodes_per_object != 1):
             parser.error("--episode-manifest requires sync and supplies its own object selection and quotas")
     elif args.resume:
         parser.error("--resume requires --episode-manifest")
-    elif not args.cycle_objects and args.object_key is None:
+    elif not (args.cycle_objects or args.all_objects or args.object_key):
         args.object_key = ["pickup_table__alcohol_10__001"]
     args.output = args.output.resolve()
     args.dataset_dir = args.dataset_dir.resolve()
@@ -576,7 +602,7 @@ def main():
         run_simulation(args, scene["objects"])
         return 0
     if args.num_envs == 1:
-        run_simulation(args, None)
+        run_simulation(args, prepare_run(args))
         return 0
     if args.worker_index is None:
         keys = prepare_run(args)

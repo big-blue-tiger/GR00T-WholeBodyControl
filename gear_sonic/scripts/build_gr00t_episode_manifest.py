@@ -10,12 +10,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", type=Path, required=True, help="Dataset that defines the evaluation cases")
-    parser.add_argument("--exclude-dataset", type=Path, action="append", required=True,
+    parser.add_argument("--dataset", type=Path, required=True,
+                        help="Source LeRobot dataset whose seeds and object placements are excluded")
+    parser.add_argument("--exclude-dataset", type=Path, action="append", default=[],
                         help="Also exclude placements and seeds from this training dataset (repeatable)")
+    parser.add_argument("--episodes-per-object", type=int,
+                        help="Draw this many cases for every asset instead of matching the dataset's episodes")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=20261128, help="Seed used to draw new evaluation placements")
-    parser.add_argument("--dataset-dir", type=Path, default=ROOT / "gear_sonic/data/grail/100obj")
+    parser.add_argument("--object-asset-dir", "--dataset-dir", dest="dataset_dir", type=Path,
+                        default=ROOT / "gear_sonic/data/grail/100obj")
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--initial-pose", type=Path, default=ROOT / "gear_sonic/config/grail/carry_initial_pose.json")
     parser.add_argument("--scene-config", type=Path, default=ROOT / "gear_sonic/config/grail/apple_2.yaml")
@@ -26,6 +30,8 @@ def main():
         parser.error(f"Choose a new manifest path: {args.output}")
     if not 0 <= args.seed < 2**32:
         parser.error("--seed must be between 0 and 4294967295")
+    if args.episodes_per_object is not None and args.episodes_per_object < 1:
+        parser.error("--episodes-per-object must be positive")
     args.dataset_dir = args.dataset_dir.resolve()
     manifest = build_manifest(args)
     publish_manifest(args.output, manifest)

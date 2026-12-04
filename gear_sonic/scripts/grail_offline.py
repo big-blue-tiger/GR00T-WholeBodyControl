@@ -1,4 +1,4 @@
-"""Collect GRAIL dynamics, recover scored GR00T traces, render, and export."""
+"""Collect and recover GRAIL traces, render, export, and merge training data."""
 
 import argparse
 from pathlib import Path
@@ -94,6 +94,10 @@ def parser():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--labels", default="success", help="comma-separated success,failure,unlabeled, or all")
     p.add_argument("--value-scores", type=Path, help="export per-transition TD Advantage from this score directory")
+    p = commands.add_parser("merge", help="combine demonstrations and scored recovery data for weighted BC")
+    p.add_argument("--demo-dataset", type=Path, required=True, help="original LeRobot v2.1 demonstrations")
+    p.add_argument("--recovery-dataset", type=Path, required=True, help="LeRobot v2.1 export with TD Advantage")
+    p.add_argument("--output", type=Path, required=True, help="new dataset directory")
     p = commands.add_parser("label")
     p.add_argument("--traces", type=Path, required=True)
     p.add_argument("--episode", type=int, required=True)
@@ -117,6 +121,9 @@ def main():
     elif args.command == "export":
         from gear_sonic.utils.grail.offline_export import export
         export(args)
+    elif args.command == "merge":
+        from gear_sonic.utils.grail.offline_merge import merge_datasets
+        merge_datasets(args.demo_dataset, args.recovery_dataset, args.output)
     elif args.command == "auto-label":
         from gear_sonic.utils.grail.offline_data import auto_label
         auto_label(args.traces)

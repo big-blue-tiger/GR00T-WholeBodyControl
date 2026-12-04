@@ -27,7 +27,7 @@ if [[ ${POLICY_BACKEND:-grail} == gr00t ]]; then
   fi
   rollout=(
     "$SIM_PYTHON" -u -m gear_sonic.scripts.run_gr00t_rollout
-    --dataset-dir "${DATASET_DIR:-gear_sonic/data/grail/100obj}"
+    --object-asset-dir "${DATASET_DIR:-gear_sonic/data/grail/100obj}"
     --initial-pose "${INITIAL_POSE:-gear_sonic/config/grail/carry_initial_pose.json}"
     --seed "${GRAIL_SEED:-42}" "${object_args[@]}" "${cache_args[@]}"
     "$@" --output "$output" --model-dir "$MODEL_DIR" --port "$GR00T_PORT"

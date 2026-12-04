@@ -4,14 +4,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import mujoco
 import numpy as np
-
-from .offline_data import SUCCESS_DISTANCE_M, load_episode, score_rows, select_episodes
-from .offline_sim import BODY_NAMES, HAND_NAMES, joint_addresses
 
 
 def export(args):
+    from .offline_data import score_rows, select_episodes
+
     selected = select_episodes(args.traces, args.labels)
     if not selected:
         raise ValueError(f"no episodes match labels={args.labels}")
@@ -94,6 +92,8 @@ def save_advantage_plot(path, advantages, episode_index, source_episode_index):
 
 
 def _export_episodes(traces, renders, output, selected, scores=None):
+    import mujoco
+
     from gear_sonic.data.exporter import Gr00tDataExporter
     from gear_sonic.data.features_sonic_vla import (
         get_features_sonic_vla,
@@ -101,6 +101,9 @@ def _export_episodes(traces, renders, output, selected, scores=None):
         get_modality_config_sonic_vla,
     )
     from gear_sonic.utils.data_collection.transforms import compute_projected_gravity
+
+    from .offline_data import SUCCESS_DISTANCE_M, load_episode
+    from .offline_sim import BODY_NAMES, HAND_NAMES, joint_addresses
 
     robot = get_g1_robot_model()
     full_features = get_features_sonic_vla(robot)

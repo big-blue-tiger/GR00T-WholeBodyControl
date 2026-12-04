@@ -65,14 +65,15 @@ export CUDA_VISIBLE_DEVICES=0
 
 ```bash
 USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=96 \
-DATALOADER_NUM_WORKERS=2 MAX_STEPS=55583 SAVE_STEPS=5000 \
+DATALOADER_NUM_WORKERS=2 MAX_STEPS=305583 SAVE_STEPS=5000 \
 EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
 bash examples/finetune.sh \
   --base-model-path /home/Isaac-GR00T/models/GR00T-N1.7-3B \
   --dataset-path /home/GR00T-WholeBodyControl/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs \
   --embodiment-tag UNITREE_G1_SONIC \
   --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs \
-  -- --gradient-accumulation-steps 1
+  -- --gradient-accumulation-steps 1 \
+  --resume-from-checkpoint
 ```
 
 训练完成后，用该模型进行[阶段 3 同步采集与评分](gr00t_simulation.md#gr00t-sync-collect)。
@@ -115,25 +116,42 @@ python -m gear_sonic.scripts.grail_offline export \
 
 成功标签用于筛选导出，原样复制的成功回合也会纳入。`td_advantage` 写入 Parquet，按动作执行后的转移对齐。`debug/advantage/` 的 PNG 显示逐帧分数、40 帧加权分数和训练权重。`meta/source_episodes.json` 可用来查找导出编号对应的原始回合。
 
-重新导出时选用新目录，并更新下方的 `RECOVERY_DATASET`。
+重新导出时选用新目录，并更新下方的 `RECOVERY_DATASET`。如果同步采集用了 `--no-3dgs`，接管重渲染也加上这个参数，以便和原始示范使用相同的 mesh 场景。
 
-### 用接管数据做 Advantage-weighted BC
+### 混合原始示范与接管数据
 
-先执行[训练环境设置](#gr00t-training-env)。从阶段 2 的 `fullpass` 里选步数最大的 checkpoint。加权 BC 使用 `--advantage-weighted-sft`，把同一 40 帧动作块内的 TD Advantage 转为动作 loss 权重。下例先跑加权 BC，成功退出后再从同一 checkpoint 跑普通 SFT 对照。
+在 WholeBodyControl 仓库根目录运行。两个输入都使用阶段 2 和阶段 4 导出的 LeRobot v2.1 数据集目录。
+
+```bash
+DEMO_DATASET=/home/GR00T-WholeBodyControl/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs
+RECOVERY_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_recovery_td_advantage
+MIXED_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_demo_recovery_td_advantage
+
+python -m gear_sonic.scripts.grail_offline merge \
+  --demo-dataset "$DEMO_DATASET" --recovery-dataset "$RECOVERY_DATASET" \
+  --output "$MIXED_DATASET"
+```
+
+混合数据保留两个输入的全部回合与原始录像，将原始示范每帧的 `td_advantage` 设为 `0`，并保留接管导出的分数。合并会统一回合、帧和任务索引，重算数据集归一化统计。可在 `meta/source_episodes.json` 按输入数据集路径与回合编号追溯来源。
+
+### 用混合数据做 Advantage-weighted BC
+
+先执行[训练环境设置](#gr00t-training-env)。从阶段 2 的 `fullpass` 里选步数最大的 checkpoint，也可以把 `BASE_CHECKPOINT` 直接设为用于同步采集的模型目录。加权 BC 使用 `--advantage-weighted-sft`，把 40 帧动作块内的加权 TD Advantage 均值 `x` 转为 loss 权重 `exp(min(6.578815 * x, 0))`。当示范每帧的 TD Advantage 都为 `0` 时，动作块权重达到上限 `1`。下例先用混合数据跑加权 BC，再从同一 checkpoint 用接管数据跑普通 SFT。
 
 ```bash
 RECOVERY_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_recovery_td_advantage
+MIXED_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_demo_recovery_td_advantage
 FULLPASS_DIR=/home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_fullpass
 BASE_CHECKPOINT=$(find "$FULLPASS_DIR" -maxdepth 1 -regextype posix-extended \
   -type d -regex '.*/checkpoint-[0-9]+' | sort -V | tail -n 1)
 printf '起始模型 %s\n' "${BASE_CHECKPOINT:-未找到 checkpoint}"
 
 test -n "$BASE_CHECKPOINT" &&
-USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=64 \
-DATALOADER_NUM_WORKERS=2 MAX_STEPS=60000 SAVE_STEPS=3000 \
+USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=104 \
+DATALOADER_NUM_WORKERS=2 MAX_STEPS=80000 SAVE_STEPS=5000 \
 EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
 bash examples/finetune.sh \
-  --base-model-path "$BASE_CHECKPOINT" --dataset-path "$RECOVERY_DATASET" \
+  --base-model-path "$BASE_CHECKPOINT" --dataset-path "$MIXED_DATASET" \
   --embodiment-tag UNITREE_G1_SONIC \
   --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_recovery_weighted \
   -- --gradient-accumulation-steps 2 --advantage-weighted-sft &&

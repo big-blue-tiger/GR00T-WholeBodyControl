@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
 
 import mujoco
@@ -259,6 +260,16 @@ def recover(args):
         recover_episodes(args, traces, output, workspace, paths, rows)
 
 
+def copy_scene_file(source, destination):
+    """Publish complete scene assets for concurrent replay readers."""
+    destination = Path(destination)
+    with TemporaryDirectory(dir=destination.parent) as directory:
+        staged = Path(directory) / destination.name
+        shutil.copy2(source, staged)
+        staged.replace(destination)
+    return destination
+
+
 def recover_episodes(args, traces, output, workspace, paths, rows):
     def rebase(record, keys, directory):
         references = {}
@@ -327,9 +338,11 @@ def recover_episodes(args, traces, output, workspace, paths, rows):
         for source in traces.iterdir():
             if source.is_dir():
                 if not source.name.startswith("episode_"):
-                    shutil.copytree(source, workspace / source.name, dirs_exist_ok=True)
+                    shutil.copytree(
+                        source, workspace / source.name, dirs_exist_ok=True, copy_function=copy_scene_file,
+                    )
             else:
-                shutil.copy2(source, workspace / source.name)
+                copy_scene_file(source, workspace / source.name)
         if output.parent != traces.parent:
             for path in (traces / "objects").rglob("scene.json"):
                 scene = json.loads(path.read_text())
