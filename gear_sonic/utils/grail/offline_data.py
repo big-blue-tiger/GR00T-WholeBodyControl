@@ -143,5 +143,14 @@ def auto_label(root):
 
 
 def select_episodes(root, labels):
-    return [p for p in episodes(root)
-            if labels == "all" or json.loads(p.read_text())["label"] in labels.split(",")]
+    if labels == "all":
+        return episodes(root)
+
+    recovery_only = labels == "recovery-success"
+    wanted = ["success"] if recovery_only else labels.split(",")
+    selected = []
+    for path in episodes(root):
+        metadata = json.loads(path.read_text())
+        if metadata["label"] in wanted and (not recovery_only or metadata.get("recovery")):
+            selected.append(path)
+    return selected

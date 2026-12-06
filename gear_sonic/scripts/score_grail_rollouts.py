@@ -99,8 +99,8 @@ def replay(env, metadata, trace, scorer):
         result["object_speed_m_s"][i] = np.linalg.norm(stream.velocity(obs.obj)[3:])
         for key in ("picked_up", "carrying", "dropped", "release_requested"):
             result[key][i] = getattr(env.task, key)
-        if recovery.get("regrasp") and recovery["step"] == env.step_index:
-            env.restart_pickup()
+        if recovery.get("step") == env.step_index:
+            env.apply_recovery_task(recovery)
     start = final_release_start(result["carrying"], result["target_distance_m"])
     if start is not None:
         result["td_advantage"][start:] = 0.0

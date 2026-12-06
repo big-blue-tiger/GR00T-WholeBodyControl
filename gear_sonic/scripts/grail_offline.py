@@ -62,12 +62,16 @@ def parser():
     p = commands.add_parser("recovery", help="continue scored GR00T episodes with GRAIL")
     p.add_argument("--run-dir", type=Path, required=True, help="local run directory containing traces/")
     p.add_argument("--output-dir", "--output", type=Path,
-                   help="directory for recovered traces (default: RUN_DIR/traces_recovery)")
+                   help="recovered traces directory (defaults to traces_recovery or traces_recovery_rules in RUN_DIR)")
     resume = p.add_mutually_exclusive_group()
     resume.add_argument("--resume", action="store_true", help="keep completed episodes and finish the rest")
     resume.add_argument("--resume-from", type=Path, metavar="DIR",
                         help="resume from a legacy .traces_recovery-* directory next to the output")
     p.add_argument("--value-scores", type=Path, help="defaults to RUN_DIR/gr00t_reward_value_scores")
+    p.add_argument("--takeover-mode", choices=("score", "rules"), default="score",
+                   help="select a boundary by TD Advantage or by failed-trajectory rules")
+    p.add_argument("--release-mode", choices=("inherit", "distance"),
+                   help="rules mode release policy (by default, use distance for carry takeovers and inherit for pickup)")
     p.add_argument("--episode", type=int, action="append", help="select an episode; repeat for a subset")
     p.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     p.add_argument("--decoder-model", type=Path, help="defaults to the decoder referenced by the source episodes")
@@ -92,7 +96,8 @@ def parser():
     p.add_argument("--traces", type=Path, required=True)
     p.add_argument("--renders", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--labels", default="success", help="comma-separated success,failure,unlabeled, or all")
+    p.add_argument("--labels", default="success",
+                   help="comma-separated success,failure,unlabeled, or all, or recovery-success for successful takeovers")
     p.add_argument("--value-scores", type=Path, help="export per-transition TD Advantage from this score directory")
     p = commands.add_parser("merge", help="combine demonstrations and scored recovery data for weighted BC")
     p.add_argument("--demo-dataset", type=Path, required=True, help="original LeRobot v2.1 demonstrations")
@@ -108,12 +113,15 @@ def parser():
 
 
 def main():
-    args = parser().parse_args()
+    cli = parser()
+    args = cli.parse_args()
     if args.command in ("collect", "benchmark"):
         from gear_sonic.utils.grail.offline_collect import collect
         collect(args)
     elif args.command == "recovery":
         from gear_sonic.utils.grail.offline_recovery import recover
+        if args.release_mode and args.takeover_mode != "rules":
+            cli.error("--release-mode requires --takeover-mode rules")
         recover(args)
     elif args.command == "render":
         from gear_sonic.utils.grail.offline_render import render

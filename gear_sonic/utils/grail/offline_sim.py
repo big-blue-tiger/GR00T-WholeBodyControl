@@ -145,6 +145,12 @@ class OfflineEnvironment:
         )
         self.task.steps = self.step_index
 
+    def apply_recovery_task(self, recovery):
+        if recovery.get("regrasp"):
+            self.restart_pickup()
+        if "release_by_distance" in recovery:
+            self.task.set_release_mode(recovery["release_by_distance"])
+
     def record_integration_state(self):
         self.trace["mujoco_state"] = np.empty((
             self.steps + 1, mujoco.mj_stateSize(self.model, INTEGRATION_STATE),
@@ -279,7 +285,7 @@ class OfflineEnvironment:
             if "task_name" in self.scene:
                 metadata["task_name"] = self.scene["task_name"]
         else:
-            if self.recovery["regrasp"]:
+            if self.recovery["regrasp"] or "release_by_distance" in self.recovery:
                 self.recovery["task_events"] = self.task.events
             metadata = dict(
                 self.source_metadata, recovery=self.recovery, **result,

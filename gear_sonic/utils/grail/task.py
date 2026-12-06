@@ -46,6 +46,16 @@ class CarryTask:
         # The GR00T task log and older rollouts use the end of the carry plan.
         return self.playing and self.frame >= self.plan.hold_end_frame
 
+    def set_release_mode(self, release_by_distance):
+        if self.release_by_distance != release_by_distance:
+            self.release_by_distance = release_by_distance
+            self._release_enter_step = None
+            self._release_requested = False
+            self.release_count = 0
+            self.released = False
+            self.events.pop("drop_requested", None)
+            self.events.pop("released", None)
+
     def _update_release_request(self, object_position):
         distance = np.linalg.norm(object_position - self.plan.final_position)
         if not (distance <= RELEASE_EXIT_DISTANCE_M):

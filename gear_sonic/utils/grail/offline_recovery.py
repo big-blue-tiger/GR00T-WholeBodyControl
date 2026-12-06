@@ -24,6 +24,7 @@ from .offline_sim import (
     OfflineEnvironment,
     load_boundary,
 )
+from .recovery_rules import select_takeover
 
 DECODER_HISTORY = 10
 GRAIL_HISTORY = 5
@@ -160,17 +161,20 @@ def restore_episode(job, scenes, output, hand_primitives):
         env.handoff_command = {key: trace[f"command_{key}"][step - 1].copy() for key in COMMAND_KEYS}
         env.source_metadata = job["output_metadata"]
         env.prefix_task_events = env.task.events.copy()
-        regrasp = env.task.dropped
-        if regrasp:
-            env.restart_pickup()
+        decision = job["decision"]
+        task_state = decision.get("task_state")
+        if task_state == "resume_carry" and not (env.task.playing and env.task.carrying and not env.task.dropped):
+            raise ValueError("rule takeover boundary is not in an active carry")
+        regrasp = task_state == "restart_pickup" or env.task.dropped
         destination = env.output / path.parent.name
         env.recovery = dict(
-            job["decision"], regrasp=bool(regrasp),
+            decision, regrasp=bool(regrasp),
             state_restore="integration_state" if "mujoco_state" in trace else "command_replay",
             handoff_steps=HANDOFF_STEPS,
             checkpoint=os.path.relpath(job["checkpoint"], destination),
             decoder=os.path.relpath(job["decoder"], destination),
         )
+        env.apply_recovery_task(env.recovery)
         env.trace = trace
         env.initialize_policy_trace()
         env.trace["recovery_weight"] = np.zeros(env.steps, dtype=np.float32)
@@ -232,12 +236,11 @@ def completed_episode(path, original, decision):
 def recover(args):
     run = args.run_dir.resolve()
     traces = (run / "traces").resolve()
-    output = args.output_dir or run / "traces_recovery"
+    default_output = "traces_recovery_rules" if args.takeover_mode == "rules" else "traces_recovery"
+    output = args.output_dir or run / default_output
     output = output.parent.resolve() / output.name
     if output.is_relative_to(traces) or traces.is_relative_to(output):
         raise ValueError("--output-dir must not overlap the source traces directory")
-    scores = (args.value_scores or (run / "gr00t_reward_value_scores")).resolve()
-    rows = score_rows(scores, traces)
     paths = {path.parent.name: path for path in episodes(traces)}
     if args.episode:
         selected = {f"episode_{index:06d}" for index in args.episode}
@@ -246,7 +249,19 @@ def recover(args):
         paths = {name: path for name, path in paths.items() if name in selected}
     if not paths:
         raise ValueError(f"no episodes in {traces}")
-    if missing := paths.keys() - rows.keys():
+
+    candidates = {}
+    for name, path in paths.items():
+        metadata = json.loads(path.read_text())
+        if args.takeover_mode == "score" or metadata["label"] == "failure":
+            candidates[name] = path, metadata
+    if not candidates:
+        print("[Recovery] No failed episodes selected", flush=True)
+        return
+
+    scores = (args.value_scores or (run / "gr00t_reward_value_scores")).resolve()
+    rows = score_rows(scores, traces)
+    if missing := candidates.keys() - rows.keys():
         raise ValueError(f"missing recovery score for {', '.join(sorted(missing))} in {scores}")
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -257,7 +272,7 @@ def recover(args):
         except BlockingIOError as error:
             raise RuntimeError(f"another recovery is writing to {output}") from error
         workspace = recovery_workspace(args, output)
-        recover_episodes(args, traces, output, workspace, paths, rows)
+        recover_episodes(args, traces, output, workspace, candidates, rows)
 
 
 def copy_scene_file(source, destination):
@@ -270,7 +285,7 @@ def copy_scene_file(source, destination):
     return destination
 
 
-def recover_episodes(args, traces, output, workspace, paths, rows):
+def recover_episodes(args, traces, output, workspace, candidates, rows):
     def rebase(record, keys, directory):
         references = {}
         for key in keys:
@@ -287,13 +302,25 @@ def recover_episodes(args, traces, output, workspace, paths, rows):
     jobs, copies, decoders = [], [], set()
     completed = {}
     originals = {}
-    for name, path in paths.items():
+    for name, (path, metadata) in candidates.items():
         row = rows[name]
-        decision = row["recovery_decision"]
-        metadata = json.loads(path.read_text())
         if name != f"episode_{metadata['episode_index']:06d}":
             raise ValueError(f"episode index does not match directory: {path}")
         originals[name] = metadata
+        try:
+            if args.takeover_mode == "score":
+                decision = row["recovery_decision"]
+            else:
+                with (np.load(path.with_name("trace.npz"), allow_pickle=False) as trace,
+                      np.load(row["local_score"], allow_pickle=False) as observations):
+                    decision = select_takeover(path, metadata, trace, observations, release_mode=args.release_mode)
+                if decision is None:
+                    print(f"[Recovery] {name}: no eligible rule boundary", flush=True)
+                else:
+                    print(f"[Recovery] {name}: {decision['rule']} at {decision['time_s']:.2f}s "
+                          f"({decision['task_state']})", flush=True)
+        except (KeyError, OSError, ValueError) as error:
+            raise ValueError(f"{name}: {error}") from error
         if workspace.exists():
             previous = completed_episode(workspace / name / path.name, metadata, decision)
             if previous is not None:
@@ -387,4 +414,4 @@ def recover_episodes(args, traces, output, workspace, paths, rows):
         if os.path.lexists(output):
             raise FileExistsError(output)
         workspace.rename(output)
-    print(f"[Recovery] {len(paths)} episodes -> {output}", flush=True)
+    print(f"[Recovery] {len(candidates)} episodes -> {output}", flush=True)

@@ -87,7 +87,7 @@ bash examples/finetune.sh \
 
 ```bash
 conda activate gr00t-sim
-RUN_DIR=outputs/gr00t_rollouts/20261125_191637-18053
+RUN_DIR=outputs/gr00t_10obj_recovery_checkpoint80000_seed20261204/sync
 
 python -m gear_sonic.scripts.grail_offline recovery \
   --run-dir "$RUN_DIR" --num-envs 4 --cpu-workers 4 --resume
@@ -95,26 +95,46 @@ python -m gear_sonic.scripts.grail_offline recovery \
 
 输出为 `"$RUN_DIR/traces_recovery"`。新版轨迹直接恢复 MuJoCo 积分状态，旧版轨迹回放已记录的关节命令。GRAIL 在 10 个控制周期内平滑接管，已确认掉落时从当前状态重新抓取。接管需要能读取历史输入的 decoder。更新旧部署后按[环境配置](../getting_started/grail_environment.md)重新编译。
 
+### 依据规则接管
+
+规则模式只处理原始标签为 `failure` 的回合。它根据阶段 3 的逐帧观测，依据物体高度、手指开合和持物状态为这些回合选帧。没有合适接管帧的失败回合沿用原始轨迹。使用新的 `--output-dir` 可获得只含失败来源回合的输出目录，`--resume` 会复用指定目录中已有的轨迹。
+
+```bash
+python -m gear_sonic.scripts.grail_offline recovery \
+  --run-dir "$RUN_DIR" --takeover-mode rules --num-envs 64 --cpu-workers 64 --resume
+```
+
+| 失败表现 | 接管点 | 接管后的任务 |
+|---|---|---|
+| 抓空、夹持未建立，或抬升不足 2 cm | 抓握失败后手仍闭合的第一帧 | 从当时的手位重新抓取 |
+| 碰下桌，或抬起后失去夹持 | 首次接触或开始闭手前约 0.2 秒 | 重新抓取 |
+| 持物超时，或搬运后主动张手 | 稳定持物的转身或行走区间中点附近 | 从原进度继续搬运 |
+
+持物超时回合没有走起来时，使用搬运阶段内持续持物的中点。默认输出为 `"$RUN_DIR/traces_recovery_rules"`，回合元数据记录规则、接管时间、任务状态和释放方式。搬运中途接管默认按到位距离释放，重新抓取沿用来源轨迹的释放设置。`--release-mode inherit` 可统一沿用来源设置，`--release-mode distance` 可统一使用距离释放。不同释放设置使用独立的输出目录。
+
 ### 重渲染、重评分与导出
 
 沿用同一个 `RUN_DIR`。接管后的轨迹需要自己的录像和 TD Advantage 分数。`--resume` 可继续未完成的渲染和评分。要导出 mesh 画面，在下方 `render` 命令加 `--no-3dgs`。切换模式后，渲染续跑会重新生成旧模式的录像。
+下例使用规则接管的输出。`--labels recovery-success` 只导出有接管记录且最终标记为成功的回合。使用评分接管时，将 `RECOVERY_TRACES` 改为 `"$RUN_DIR/traces_recovery"`，也可以用同一标签筛选。
 
 ```bash
+RECOVERY_TRACES="$RUN_DIR/traces_recovery_rules"
+
 python -m gear_sonic.scripts.grail_offline render \
-  --traces "$RUN_DIR/traces_recovery" \
-  --output "$RUN_DIR/traces_recovery_render" --render-envs 4 --resume
+  --traces "$RECOVERY_TRACES" \
+  --output "${RECOVERY_TRACES}_render" --render-envs 4 --resume
 
 python -m gear_sonic.scripts.score_grail_rollouts \
-  --traces "$RUN_DIR/traces_recovery" \
-  --output "$RUN_DIR/traces_recovery_scores" --workers 24 --resume
+  --traces "$RECOVERY_TRACES" \
+  --output "${RECOVERY_TRACES}_scores" --workers 24 --resume
 
 python -m gear_sonic.scripts.grail_offline export \
-  --traces "$RUN_DIR/traces_recovery" --renders "$RUN_DIR/traces_recovery_render" \
-  --value-scores "$RUN_DIR/traces_recovery_scores" \
-  --output outputs/gr00t_dataset_recovery_td_advantage --labels success
+  --traces "$RECOVERY_TRACES" --renders "${RECOVERY_TRACES}_render" \
+  --value-scores "${RECOVERY_TRACES}_scores" \
+  --output outputs/gr00t_dataset_recovery_td_advantage --labels recovery-success
 ```
 
-成功标签用于筛选导出，原样复制的成功回合也会纳入。`td_advantage` 写入 Parquet，按动作执行后的转移对齐。`debug/advantage/` 的 PNG 显示逐帧分数、40 帧加权分数和训练权重。`meta/source_episodes.json` 可用来查找导出编号对应的原始回合。
+`td_advantage` 写入 Parquet，按动作执行后的转移对齐。`debug/advantage/` 的 PNG 显示逐帧分数、40 帧加权分数和训练权重。`meta/source_episodes.json` 可用来查找导出编号对应的原始回合。
 
 重新导出时选用新目录，并更新下方的 `RECOVERY_DATASET`。如果同步采集用了 `--no-3dgs`，接管重渲染也加上这个参数，以便和原始示范使用相同的 mesh 场景。
 
@@ -136,10 +156,11 @@ python -m gear_sonic.scripts.grail_offline merge \
 
 ### 用混合数据做 Advantage-weighted BC
 
-先执行[训练环境设置](#gr00t-training-env)。从阶段 2 的 `fullpass` 里选步数最大的 checkpoint，也可以把 `BASE_CHECKPOINT` 直接设为用于同步采集的模型目录。加权 BC 使用 `--advantage-weighted-sft`，把 40 帧动作块内的加权 TD Advantage 均值 `x` 转为 loss 权重 `exp(min(6.578815 * x, 0))`。当示范每帧的 TD Advantage 都为 `0` 时，动作块权重达到上限 `1`。下例先用混合数据跑加权 BC，再从同一 checkpoint 用接管数据跑普通 SFT。
+先执行[训练环境设置](#gr00t-training-env)。从阶段 2 的 `fullpass` 里选步数最大的 checkpoint，也可以把 `BASE_CHECKPOINT` 直接设为用于同步采集的模型目录。加权 BC 使用 `--advantage-weighted-sft`，把 40 帧动作块内的加权 TD Advantage 均值 `x` 转为 loss 权重 `exp(min(6.578815 * x, 0))`。当示范每帧的 TD Advantage 都为 `0` 时，动作块权重达到上限 `1`。
+
+`--inherit-checkpoint-normalization` 沿用所加载 checkpoint 的状态和动作归一化方式、统计量及对应字段配置。训练结束后，这套统计随新 checkpoint 保存。`--constant-learning-rate` 把每次优化器更新的学习率固定为给定值，跳过 warmup 和余弦衰减。示例的 `1.52e-5` 接近红桶 SFT 80k 最后记录的学习率，可按实际起始模型调整。
 
 ```bash
-RECOVERY_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_recovery_td_advantage
 MIXED_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_demo_recovery_td_advantage
 FULLPASS_DIR=/home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_fullpass
 BASE_CHECKPOINT=$(find "$FULLPASS_DIR" -maxdepth 1 -regextype posix-extended \
@@ -153,27 +174,9 @@ EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
 bash examples/finetune.sh \
   --base-model-path "$BASE_CHECKPOINT" --dataset-path "$MIXED_DATASET" \
   --embodiment-tag UNITREE_G1_SONIC \
-  --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_recovery_weighted \
-  -- --gradient-accumulation-steps 2 --advantage-weighted-sft &&
-
-USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=64 \
-DATALOADER_NUM_WORKERS=2 MAX_STEPS=60000 SAVE_STEPS=3000 \
-EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
-bash examples/finetune.sh \
-  --base-model-path "$BASE_CHECKPOINT" --dataset-path "$RECOVERY_DATASET" \
-  --embodiment-tag UNITREE_G1_SONIC \
-  --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_recovery_sft \
-  -- --gradient-accumulation-steps 2
-
-USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=64 \
-DATALOADER_NUM_WORKERS=2 MAX_STEPS=60000 SAVE_STEPS=3000 \
-EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
-bash examples/finetune.sh \
-  --base-model-path "$BASE_CHECKPOINT" --dataset-path "/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_grail_matched_recovery" \
-  --embodiment-tag UNITREE_G1_SONIC \
-  --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_success_data_sft \
-  -- --gradient-accumulation-steps 2
-  
+  --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_recovery_weighted_fixed_lr \
+  -- --gradient-accumulation-steps 2 --advantage-weighted-sft \
+  --inherit-checkpoint-normalization --constant-learning-rate 1.52e-5
 ```
 
-用加权训练结果进入[阶段 5 在线异步推理](gr00t_simulation.md#gr00t-async-inference)。
+将 `MODEL_DIR` 指向本次训练的输出目录或其中的 checkpoint，进入[阶段 5 在线异步推理](gr00t_simulation.md#gr00t-async-inference)。
