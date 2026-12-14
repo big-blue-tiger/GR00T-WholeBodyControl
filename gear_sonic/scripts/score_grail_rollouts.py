@@ -19,7 +19,7 @@ import numpy as np
 from gear_sonic.utils.grail.carry_reward_value import SCORE_FIELDS, CarryRewardValueScorer, CarryRewardValueStream
 from gear_sonic.utils.grail.checkpoints import DEFAULT_CHECKPOINT, resolve_checkpoint
 from gear_sonic.utils.grail.gr00t_recovery import RecoveryConfig, RecoveryGate
-from gear_sonic.utils.grail.offline_data import episodes, load_episode
+from gear_sonic.utils.grail.offline_data import episodes, load_episode, mask_recovery_advantage, recovery_step
 from gear_sonic.utils.grail.offline_sim import COMMAND_KEYS, COMMAND_NAMES, OfflineEnvironment, load_boundary
 from gear_sonic.utils.grail.task import CONTACT_STABLE_STEPS
 
@@ -55,7 +55,7 @@ def replay(env, metadata, trace, scorer):
         if values.shape != (env.steps, len(COMMAND_NAMES)):
             raise ValueError(f"Invalid command_{key} shape: {values.shape}")
     env.start_replay(metadata, trace)
-    recovery = metadata.get("recovery", {})
+    takeover = recovery_step(metadata)
     stream = CarryRewardValueStream(scorer, env.steps / 50)
     stream.bind(env.model, env.data, env.observations, env.qadr)
     stream.advance(env.task, env.observations.contact_forces(env.data))
@@ -99,11 +99,13 @@ def replay(env, metadata, trace, scorer):
         result["object_speed_m_s"][i] = np.linalg.norm(stream.velocity(obs.obj)[3:])
         for key in ("picked_up", "carrying", "dropped", "release_requested"):
             result[key][i] = getattr(env.task, key)
-        if recovery.get("step") == env.step_index:
-            env.apply_recovery_task(recovery)
+        if takeover == env.step_index:
+            env.apply_recovery_task(metadata["recovery"])
     start = final_release_start(result["carrying"], result["target_distance_m"])
     if start is not None:
         result["td_advantage"][start:] = 0.0
+    # Only mask the training signal. Keep the raw gate decisions and diagnostics.
+    mask_recovery_advantage(result["td_advantage"], takeover)
     return result, decision
 
 
@@ -116,6 +118,7 @@ class ScoreJob:
     episode_index: int
     transitions: int
     inputs: str
+    recovery_step: int | None = None
 
     @property
     def root(self):
@@ -174,6 +177,9 @@ def scored_jobs(jobs, checkpoint, workers):
 def complete_score(job, row, checkpoint_files):
     if row is None or "recovery_decision" not in row:
         return False
+    # Old recovery scores were computed through the entire expert suffix.
+    if row.get("recovery_step") != job.recovery_step:
+        return False
     trace_path = job.path.with_name("trace.npz")
     try:
         if "inputs" in row:
@@ -187,6 +193,7 @@ def complete_score(job, row, checkpoint_files):
         with np.load(job.target, allow_pickle=False) as result, np.load(trace_path, allow_pickle=False) as trace:
             return (
                 all(result[key].shape == (job.transitions,) for key in SCORE_FIELDS)
+                and (job.recovery_step is None or np.all(result["td_advantage"][job.recovery_step:] == 0))
                 and np.array_equal(result["time_s"], trace["sim_time"][1:])
                 and np.array_equal(result["pelvis_pos"], trace["qpos"][1:, :3])
             )
@@ -301,7 +308,7 @@ def run_scoring(args, jobs, roots):
                 trace=str(job.path), score=str(job.target), episode_index=job.episode_index,
                 checkpoint=str(checkpoint), gamma=gamma, recovery_decision=decision,
                 checkpoint_signature=checkpoint_signature, inputs=job.inputs,
-                release_advantage_rule=RELEASE_ADVANTAGE_RULE,
+                release_advantage_rule=RELEASE_ADVANTAGE_RULE, recovery_step=job.recovery_step,
             )
             write_manifest(manifest, rows, source_order)
             print(f"[Score] {skipped + completed}/{len(jobs)} {job.target.relative_to(args.output)}", flush=True)
@@ -348,7 +355,8 @@ def main():
             targets.add(target)
             inputs = score_inputs(metadata, trace_path, scene, model)
             jobs[(root, scene, model)].append(
-                ScoreJob(path, target, scene, model, episode_index, metadata["transitions"], inputs)
+                ScoreJob(path, target, scene, model, episode_index, metadata["transitions"], inputs,
+                         recovery_step(metadata))
             )
     if not jobs:
         parser.error("no matching episodes")

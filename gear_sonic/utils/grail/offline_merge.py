@@ -39,7 +39,7 @@ def _column_stats(values):
 
 
 def _merge_episodes(root, info, output, output_info, schema, tasks, episodes, episode_stats, sources,
-                    frame_offset, *, zero_advantage):
+                    frame_offset):
     meta = root / "meta"
     task_map = {}
     for row in _read_rows(meta / "tasks.jsonl"):
@@ -72,7 +72,11 @@ def _merge_episodes(root, info, output, output_info, schema, tasks, episodes, ep
                 (task_map[index] for index in table["task_index"].to_pylist()), dtype=np.int64, count=length
             ),
         }
-        if zero_advantage:
+        # Only the initial unscored demonstrations need a new column. Previous
+        # mixtures already contain both D0 zeros and every recovery's own scores.
+        if TD_ADVANTAGE not in info["features"]:
+            if TD_ADVANTAGE in table.column_names:
+                raise ValueError(f"undeclared {TD_ADVANTAGE} in {path}")
             columns[TD_ADVANTAGE] = np.zeros(length, dtype=np.float32)
         elif TD_ADVANTAGE in table.column_names:
             advantage = table[TD_ADVANTAGE]
@@ -105,7 +109,7 @@ def _merge_episodes(root, info, output, output_info, schema, tasks, episodes, ep
 
 
 def merge_datasets(demo_dataset, recovery_dataset, output):
-    """Keep all demonstrations at unit loss weight and preserve recovery scores."""
+    """Append a recovery round to unscored D0 or a previously scored mixture."""
     demo_dataset = Path(demo_dataset).resolve()
     recovery_dataset = Path(recovery_dataset).resolve()
     output = Path(output)
@@ -124,7 +128,11 @@ def merge_datasets(demo_dataset, recovery_dataset, output):
     if min(demo_info["total_episodes"], recovery_info["total_episodes"]) < 1:
         raise ValueError("both input datasets must contain episodes")
 
-    demo_features = {key: value for key, value in demo_info["features"].items() if key != TD_ADVANTAGE}
+    demo_features = dict(demo_info["features"])
+    if TD_ADVANTAGE in demo_features:
+        previous = demo_features.pop(TD_ADVANTAGE)
+        if previous.get("dtype") != "float32" or previous.get("shape") != [1]:
+            raise ValueError(f"previous dataset must declare scalar float32 {TD_ADVANTAGE}")
     recovery_features = dict(recovery_info["features"])
     advantage_feature = recovery_features.pop(TD_ADVANTAGE, {})
     if advantage_feature.get("dtype") != "float32" or advantage_feature.get("shape") != [1]:
@@ -152,11 +160,11 @@ def merge_datasets(demo_dataset, recovery_dataset, output):
         meta.mkdir(parents=True)
         demo_frames = _merge_episodes(
             demo_dataset, demo_info, dataset, output_info, schema, tasks, episodes, episode_stats,
-            sources, 0, zero_advantage=True,
+            sources, 0,
         )
         total_frames = _merge_episodes(
             recovery_dataset, recovery_info, dataset, output_info, schema, tasks, episodes, episode_stats,
-            sources, demo_frames, zero_advantage=False,
+            sources, demo_frames,
         )
         total_episodes = len(episodes)
         total_chunks = (total_episodes - 1) // output_info["chunks_size"] + 1
@@ -172,5 +180,5 @@ def merge_datasets(demo_dataset, recovery_dataset, output):
         _write_rows(meta / "tasks.jsonl", (dict(task_index=index, task=task) for task, index in tasks.items()))
         write_gr00t_stats(dataset)
         dataset.rename(output)
-    print(f"[Merge] {demo_info['total_episodes']} demonstrations + {recovery_info['total_episodes']} "
+    print(f"[Merge] {demo_info['total_episodes']} existing episodes + {recovery_info['total_episodes']} "
           f"recovery episodes, {total_frames} frames -> {output}", flush=True)

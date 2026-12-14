@@ -14,6 +14,23 @@ def episodes(root):
     return sorted(Path(root).glob("episode_*/episode.json"))
 
 
+def recovery_step(metadata):
+    """First action written by GRAIL, including the smooth handoff, if it took over."""
+    recovery = metadata.get("recovery")
+    if recovery is None:
+        return None
+    step = recovery.get("step") if isinstance(recovery, dict) else None
+    if type(step) is not int or not 0 < step < metadata["transitions"]:
+        raise ValueError(f"invalid recovery.step {step!r} for {metadata['transitions']} transitions")
+    return step
+
+
+def mask_recovery_advantage(advantages, step):
+    # The transition ending at boundary step is still GR00T's action at step - 1.
+    if step is not None:
+        advantages[step:] = 0.0
+
+
 def score_rows(scores, traces):
     manifest = scores / "episodes.jsonl"
     groups = {}

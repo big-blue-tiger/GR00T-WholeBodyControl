@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from .offline_data import mask_recovery_advantage, recovery_step
+
 
 def export(args):
     from .offline_data import score_rows, select_episodes
@@ -35,7 +37,7 @@ def export(args):
     print(f"[Export] {len(selected)} episodes -> {args.output}", flush=True)
 
 
-def load_td_advantage(score_path, trace):
+def load_td_advantage(score_path, trace, *, takeover=None):
     with np.load(score_path, allow_pickle=False) as scores:
         if not {"td_advantage", "time_s", "pelvis_pos"}.issubset(scores.files):
             raise ValueError(f"missing TD Advantage or replay boundaries in {score_path}")
@@ -46,6 +48,8 @@ def load_td_advantage(score_path, trace):
         advantages = scores["td_advantage"].astype(np.float32)
     if advantages.shape != (len(trace["action"]),) or not np.isfinite(advantages).all():
         raise ValueError(f"invalid per-transition TD Advantage in {score_path}")
+    # Direct exports may read scores written before recovery masking was introduced.
+    mask_recovery_advantage(advantages, takeover)
     return advantages
 
 
@@ -176,7 +180,9 @@ def _export_episodes(traces, renders, output, selected, scores=None):
             "source.episode_index": np.full((n, 1), meta["episode_index"], dtype=np.int64),
         }
         if scores is not None:
-            columns["td_advantage"] = load_td_advantage(scores[path.parent.name]["local_score"], trace)
+            columns["td_advantage"] = load_td_advantage(
+                scores[path.parent.name]["local_score"], trace, takeover=recovery_step(meta)
+            )
         exporter.save_preencoded_episode(
             columns, {"observation.images.ego_view": rendered / "ego_view.mp4"},
             {"observation.images.ego_view": info["video_stats"]}, task=meta["task"],

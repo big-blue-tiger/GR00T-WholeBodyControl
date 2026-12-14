@@ -115,7 +115,8 @@ def parser():
                    help="comma-separated success,failure,unlabeled, or all, or recovery-success for successful takeovers")
     p.add_argument("--value-scores", type=Path, help="export per-transition TD Advantage from this score directory")
     p = commands.add_parser("merge", help="combine demonstrations and scored recovery data for weighted BC")
-    p.add_argument("--demo-dataset", type=Path, required=True, help="original LeRobot v2.1 demonstrations")
+    p.add_argument("--demo-dataset", type=Path, required=True,
+                   help="unscored demonstrations or previous LeRobot v2.1 mixture (preserves existing TD Advantage)")
     p.add_argument("--recovery-dataset", type=Path, required=True, help="LeRobot v2.1 export with TD Advantage")
     p.add_argument("--output", type=Path, required=True, help="new dataset directory")
     p = commands.add_parser("label")
