@@ -11,7 +11,7 @@ import mujoco
 import numpy as np
 
 from .episode import load_initial_pose, reset_scene
-from .observations import Observations, rotation
+from .observations import Observations
 from .offline_data import distance_label, object_position_columns
 from .offline_task import describe_task
 from .plan import PLAN_FPS, CarryPlan, CarryPlannerConfig
@@ -43,8 +43,11 @@ def recorded_plan(env, metadata, trace):
     carry, release = [model.body_mocapid[model.body(f"grail_{name}").id]
                       for name in ("carry", "release")]
     carry_quat, release_quat = trace["mocap_quat"][0, [carry, release]]
-    turn = rotation(release_quat) @ rotation(carry_quat).T
-    angle = float(np.arctan2(turn[1, 0], turn[0, 0]))
+    # _carry_plan stores signed yaw in the relative quaternion. A rotation
+    # matrix would wrap turns above pi and reverse the recorded sparse command.
+    turn = np.empty(4)
+    mujoco.mju_mulQuat(turn, release_quat, carry_quat * [1., -1., -1., -1.])
+    angle = float(2 * np.arctan2(turn[3], turn[0]))
     hold_end = round(metadata["reset"]["plan_drop_s"] * PLAN_FPS)
     turn_end = 0 if abs(angle) <= 1e-6 else max(1, round(abs(angle) / env.planner.angular_speed * PLAN_FPS))
     walk_end = hold_end - max(1, round(env.planner.hold_s * PLAN_FPS))
@@ -135,7 +138,8 @@ class OfflineEnvironment:
         load_boundary(self, trace, 0)
         self.plan = recorded_plan(self, metadata, trace)
         self.task = CarryTask(
-            self.plan, self.planner.pickup_settle_s,
+            self.plan, metadata.get("pickup_settle_s", self.cfg["planner"].get("pickup_settle_s", 2.0)),
+            pickup_contact_window=metadata.get("pickup_contact_window"),
             release_by_distance=metadata.get("release_by_distance", False),
         )
 
@@ -279,6 +283,8 @@ class OfflineEnvironment:
                 decoder=relpath(self.scene_dir / self.scene["decoder"], directory),
                 initial_pose=relpath(self.scene_dir / self.scene["initial_pose"], directory),
                 release_by_distance=self.task.release_by_distance,
+                pickup_settle_s=self.planner.pickup_settle_s,
+                pickup_contact_window=self.task.pickup_contact_window,
                 task_events=self.task.events, reset=self.reset_details, command_joint_names=COMMAND_NAMES,
                 **result,
             )

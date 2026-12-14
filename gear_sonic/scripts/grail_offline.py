@@ -21,6 +21,13 @@ def positive_int(value):
     return count
 
 
+def percentage(value):
+    percent = float(value)
+    if not 0 < percent <= 100:
+        raise argparse.ArgumentTypeError("percentage must be in (0, 100]")
+    return percent
+
+
 def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="command", required=True)
@@ -59,6 +66,14 @@ def parser():
                    help="Disable forced-open hands and latent hold on release requests")
     commands.add_parser("benchmark", parents=[p], add_help=False,
                         help="collect trajectories and report collection throughput")
+    p.add_argument("--grasp-stats", type=percentage, nargs="?", const=50., metavar="PERCENT",
+                   help="report grasp distances and export per-object thresholds to the asset directory "
+                        "(closest PERCENT of successes, default: 50)")
+    p = commands.add_parser("grasp-stats", help="recompute grasp distances in an existing collection")
+    p.add_argument("--traces", type=Path, required=True)
+    p.add_argument("--top-percent", type=percentage, default=50.)
+    p.add_argument("--object-asset-dir", "--dataset-dir", dest="dataset_dir", type=Path,
+                   help="also export thresholds under this dataset's distance_selection/ directory")
     p = commands.add_parser("recovery", help="continue scored GR00T episodes with GRAIL")
     p.add_argument("--run-dir", type=Path, required=True, help="local run directory containing traces/")
     p.add_argument("--output-dir", "--output", type=Path,
@@ -69,9 +84,9 @@ def parser():
                         help="resume from a legacy .traces_recovery-* directory next to the output")
     p.add_argument("--value-scores", type=Path, help="defaults to RUN_DIR/gr00t_reward_value_scores")
     p.add_argument("--takeover-mode", choices=("score", "rules"), default="score",
-                   help="select a boundary by TD Advantage or by failed-trajectory rules")
+                   help="select a boundary by TD Advantage or resume walking after a failed release")
     p.add_argument("--release-mode", choices=("inherit", "distance"),
-                   help="rules mode release policy (by default, use distance for carry takeovers and inherit for pickup)")
+                   help="rules mode release policy (default: distance)")
     p.add_argument("--episode", type=int, action="append", help="select an episode; repeat for a subset")
     p.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     p.add_argument("--decoder-model", type=Path, help="defaults to the decoder referenced by the source episodes")
@@ -118,6 +133,12 @@ def main():
     if args.command in ("collect", "benchmark"):
         from gear_sonic.utils.grail.offline_collect import collect
         collect(args)
+        if args.command == "collect" and args.grasp_stats is not None:
+            from gear_sonic.utils.grail.grasp_distance import write_grasp_stats
+            write_grasp_stats(args.output, args.grasp_stats, dataset_dir=args.dataset_dir)
+    elif args.command == "grasp-stats":
+        from gear_sonic.utils.grail.grasp_distance import write_grasp_stats
+        write_grasp_stats(args.traces, args.top_percent, dataset_dir=args.dataset_dir)
     elif args.command == "recovery":
         from gear_sonic.utils.grail.offline_recovery import recover
         if args.release_mode and args.takeover_mode != "rules":

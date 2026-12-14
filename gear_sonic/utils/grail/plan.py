@@ -19,7 +19,7 @@ class CarryPlannerConfig:
     turn_start_speed: float = -0.15  # Signed speed at the start of the turn.
     turn_forward_speed: float = 0.4  # Ramp endpoint; also matches walk_speed.
     walk_speed: float = 0.4
-    pickup_settle_s: float = 2.0
+    pickup_settle_s: float = 1.5
     hold_s: float = 1.2
 
     def __post_init__(self):

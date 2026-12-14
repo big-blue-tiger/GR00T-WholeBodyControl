@@ -4,21 +4,26 @@ import math
 
 import numpy as np
 
-from .plan import PLAN_FPS
+from .plan import PLAN_FPS, CarryPlannerConfig
 
 RELEASE_ENTER_DISTANCE_M = 0.20
 RELEASE_EXIT_DISTANCE_M = 0.30
 RELEASE_DWELL_S = 0.5
 CONTACT_STABLE_STEPS = 3
+PICKUP_CONTACT_WINDOW = 10
 
 
 class CarryTask:
-    def __init__(self, plan, settle_s=2.0, dt=0.02, threshold=0.1, stable_steps=CONTACT_STABLE_STEPS,
-                 *, release_by_distance=True):
+    def __init__(self, plan, settle_s=CarryPlannerConfig.pickup_settle_s, dt=0.02, threshold=0.1,
+                 stable_steps=CONTACT_STABLE_STEPS, *, release_by_distance=True,
+                 pickup_contact_window=PICKUP_CONTACT_WINDOW):
         self.plan = plan
         self.dt = dt
         self.settle_steps = math.ceil(settle_s / dt - 1e-9)
         self.threshold, self.stable_steps = threshold, stable_steps
+        self.pickup_contact_window = pickup_contact_window
+        self._last_contact = None
+        self._hold_start = None
         self.release_by_distance = release_by_distance
         self.release_dwell_steps = math.ceil(RELEASE_DWELL_S / dt - 1e-9)
         self._release_enter_step = None
@@ -74,15 +79,39 @@ class CarryTask:
     def command(self, base_position):
         return self.read(base_position) if self.carrying else np.zeros(2, dtype=np.float32)
 
+    def _update_hold(self, steps, contact, off_table):
+        # Causal rolling window: a contact at k covers k through k+9.
+        if not off_table:
+            self._last_contact = None
+        elif contact:
+            self._last_contact = steps
+        if self._last_contact is None or steps - self._last_contact >= self.pickup_contact_window:
+            self._hold_start = None
+            self.picked_up = False
+            self.events.pop("picked_up", None)
+            return False
+        if self._hold_start is None:
+            self._hold_start = steps
+        elapsed = steps - self._hold_start
+        self.picked_up = elapsed + 1 >= self.stable_steps
+        if self.picked_up and elapsed >= self.settle_steps:
+            self.start_step = steps
+        return True
+
     def update(self, steps, hand_force, table_force, object_position):
         if steps == self.steps:
             return
         request = self.release_requested
         contact = hand_force >= self.threshold
-        self.pickup_count = (
-            self.pickup_count + 1 if contact and table_force < self.threshold else 0
-        )
-        self.picked_up |= self.pickup_count >= self.stable_steps
+        off_table = table_force < self.threshold
+        if self.pickup_contact_window is None:
+            # Replay traces recorded with the original fixed post-pickup delay.
+            self.pickup_count = self.pickup_count + 1 if contact and off_table else 0
+            self.picked_up |= self.pickup_count >= self.stable_steps
+            if self.picked_up and self.start_step < 0:
+                self.start_step = steps + self.settle_steps
+        elif self.start_step < 0:
+            contact = self._update_hold(steps, contact, off_table)
         self.release_count = (
             self.release_count + 1 if self.picked_up and request and not contact else 0
         )
@@ -92,8 +121,6 @@ class CarryTask:
         )
         self.dropped |= self.lost_contact_count >= self.stable_steps
         self.carrying = self.picked_up and contact
-        if self.picked_up and self.start_step < 0:
-            self.start_step = steps + self.settle_steps
         self.steps = steps
         if self.release_by_distance and self.picked_up and not request:
             self._update_release_request(object_position)
