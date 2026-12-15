@@ -102,6 +102,8 @@ def parser():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--render-envs", type=positive_int, default=1,
                    help="concurrent replay jobs, each using two Isaac processes with layered rendering (default: 1)")
+    p.add_argument("--active-render-envs", type=positive_int,
+                   help="limit active jobs without invalidating previously rendered episodes on resume")
     p.add_argument("--encode-workers", type=positive_int, default=4)
     p.add_argument("--no-3dgs", action="store_true", help="Render the tabletop, floor and red bin box without 3DGS")
     existing = p.add_mutually_exclusive_group()
@@ -146,7 +148,11 @@ def main():
             cli.error("--release-mode requires --takeover-mode rules")
         recover(args)
     elif args.command == "render":
+        import signal
         from gear_sonic.utils.grail.offline_render import render
+        # Let run_children terminate its separate Isaac process groups on retries.
+        if args.active_render_envs is not None:
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
         render(args)
     elif args.command == "export":
         from gear_sonic.utils.grail.offline_export import export

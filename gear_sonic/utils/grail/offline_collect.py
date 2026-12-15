@@ -159,7 +159,7 @@ def receive(connection):
     return result
 
 
-def collect(args):
+def collect(args, *, pending=None):
     from .checkpoints import resolve_checkpoint
 
     object_format = getattr(args, "object_format", "usd")
@@ -175,8 +175,14 @@ def collect(args):
         raise ValueError("duration must be a positive multiple of 20 ms")
     args.checkpoint = resolve_checkpoint(args.checkpoint)
     output = args.output.resolve()
-    if any(output.glob("episode_*")):
+    if pending is None and any(output.glob("episode_*")):
         raise FileExistsError(f"collection directory already contains episodes: {output}")
+    # A caller resuming an audited run supplies the original episode indices.
+    # The scheduler dispatches dense job numbers, the simulator records the original seeds.
+    if pending is None:
+        pending = range(num_episodes)
+    if not pending or len(set(pending)) != len(pending) or min(pending) < 0 or max(pending) >= num_episodes:
+        raise ValueError("invalid pending collection indices")
     print(f"[Collect] Checkpoint: {args.checkpoint}", flush=True)
     print(f"[Collect] {len(keys)} objects × {episodes_per_object} episodes = {num_episodes}", flush=True)
     output.mkdir(parents=True, exist_ok=True)
@@ -190,7 +196,8 @@ def collect(args):
         (output / "scene.json").write_text(json.dumps(index, indent=2))
     prepared = set()
 
-    def reset_assignment(env_id, episode):
+    def reset_assignment(env_id, job):
+        episode = pending[job]
         key = keys[episode // episodes_per_object]
         directory = scene_dirs[key]
         if key not in prepared:
@@ -198,7 +205,7 @@ def collect(args):
             prepared.add(key)
         return env_id, episode, args.seed + episode, str(directory)
 
-    stats = run_collection(args, output, num_episodes, reset_assignment, steps=steps)
+    stats = run_collection(args, output, len(pending), reset_assignment, steps=steps)
     stats.update(num_objects=len(keys), episodes_per_object=episodes_per_object)
     (output / "collection_metrics.json").write_text(json.dumps(stats, indent=2))
     print(json.dumps(stats, indent=2), flush=True)

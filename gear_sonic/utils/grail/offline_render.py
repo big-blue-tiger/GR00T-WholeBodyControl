@@ -250,7 +250,8 @@ def render(args):
     )
     print(f"[OfflineRender] {len(pending)} pending, {len(paths)-len(pending)} skipped", flush=True)
     rendering_started = time.perf_counter()
-    active_processes = min(args.render_envs, len(pending))
+    active_processes = min(args.render_envs, getattr(args, "active_render_envs", None) or args.render_envs,
+                           len(pending))
     if pending:
         jobs = [dict(
             episodes=[str(p) for p in pending[i::active_processes]],

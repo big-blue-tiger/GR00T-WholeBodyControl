@@ -1,5 +1,79 @@
 # GRAIL 数据生成与 GR00T 训练
 
+## 10 物体自动训练与同步评测
+
+原有接管实验继续使用 `grail_train_loop`。无接管实验使用独立入口，两个实验各自保存配置、训练集、模型、日志和断点。
+
+| 入口 | 每物体示范回合数 | 初训后的训练方式 | 默认实验目录 |
+| --- | ---: | --- | --- |
+| `grail_train_loop` | 200 | 评分和规则接管，合并数据后续训 AWBC | `outputs/grail_10obj_100k_dec14/` |
+| `grail_train_loop_no_recovery` | 300 | 使用固定示范集持续训练 BC | `outputs/grail_10obj_100k_dec14_no_recovery/` |
+
+在同一台机器上准备好[仿真环境](../getting_started/grail_environment.md)和下文的 `gr00t-n17` 训练环境，确保两者都能访问实验目录。更新服务器时同时同步本仓库的 `gear_sonic/scripts` 和 `gear_sonic/utils/grail`。训练侧需要支持继承归一化统计的 Isaac-GR00T 版本。接管流程还需要支持 AWBC。
+
+### 原有接管流程
+
+在仓库根目录执行预览与检查。
+
+```bash
+conda activate gr00t-sim
+python -m gear_sonic.scripts.grail_train_loop --dry-run
+python -m gear_sonic.scripts.grail_train_loop --init
+python -m gear_sonic.scripts.grail_train_loop --check
+```
+
+`--dry-run` 只读检查资产并列出训练目标。`--init` 在 `outputs/grail_10obj_100k_dec14/` 创建 `config.yaml`。首次运行前可以修改 `train_python`、`gr00t_repo`、`base_model` 和资源配置。`--check` 校验两个环境、显存容量和磁盘余量。
+
+启动和中断后续跑使用同一条命令。
+
+```bash
+python -m gear_sonic.scripts.grail_train_loop
+```
+
+如果已在其他目录初始化实验，预检、启动和续跑时都要指定同一目录。例如，以下命令读取该目录自己的配置和运行状态。
+
+```bash
+python -m gear_sonic.scripts.grail_train_loop \
+    --root /home/GR00T-WholeBodyControl/outputs/grail_10obj_100k_rec_dec16
+```
+
+### 无接管流程
+
+```bash
+conda activate gr00t-sim
+python -m gear_sonic.scripts.grail_train_loop_no_recovery --dry-run
+python -m gear_sonic.scripts.grail_train_loop_no_recovery --init
+python -m gear_sonic.scripts.grail_train_loop_no_recovery --check
+python -m gear_sonic.scripts.grail_train_loop_no_recovery --root /home/GR00T-WholeBodyControl/outputs/grail_10obj_100k_norec_dec16
+```
+
+最后一条命令用于启动或续跑。该入口全程只使用 `datasets/demo/`。成功和失败轨迹都参与逐帧 TD Advantage 评分，仅用于评测。每轮 JSON 记录整体和分物体成功率、逐帧均值 `mean_td_advantage`。评测轨迹和评分文件在统计后自动清理。
+
+### 通用配置与产物
+
+入口决定 `enable_recovery` 的值。若实验目录与入口不匹配，程序会退出并保留原文件。
+
+所有命令都可以用 `--root PATH` 指定实验目录。首次运行也可通过 `--config FILE` 提供部分 YAML 配置。运行后配置与输入资产固定，改参数请另选实验目录。单卡默认预算 45 GiB，同步推理从 6 路起、渲染从 14 路起。仅在允许使用临时显存的预约环境中保留默认的 30 GiB GRAIL 临时分配，设置 `grail_reserve_gib: 0` 可关闭。训练固定梯度累积 1，默认 batch 为 104。
+
+程序优先使用实验目录的 `distance_selection.json` 快照，其次检查 `gear_sonic/data/grail/10obj/` 及其 `distance_selection/` 子目录。无有效阈值时，每物体用 GRAIL 标定 20 回合，取成功且抓取区间有效的轨迹中距离最短的 30%（向上取整），以其中最大值为该物体阈值。随后按各入口的示范回合数独立采集，仅保留成功且抓取期间右手拇指根关节到物体原点的平均距离严格小于阈值的轨迹。将筛选结果渲染为 50 fps 第一人称视频，导出到 LeRobot v2.1 数据集 `datasets/demo/`。
+
+默认初训 20k 步，之后每轮从完整检查点恢复模型、优化器和采样进度，续训 10k 步。20k 至 100k 的 9 个检查点各同步评测一次，每物体 100 回合。`summary.csv` 中的 `input_step` 对应被评测的模型，`output_step` 对应本轮训练目标。最终评测写入 `metrics/final.json`。
+
+两个入口的新实验共用同一条学习率曲线。调度器按累计优化器步数计算，每轮评测后续训和轮内断点恢复均沿用原进度。
+
+| 累计步数 | 学习率 | 配置 |
+| --- | --- | --- |
+| 0–2,500 | 从 `1e-6` 线性预热至 `1e-4` | `warmup_start_lr`、`warmup_steps`、`bc_lr` |
+| 2,500–20,000 | 余弦下降至 `4e-5` | `initial_steps`、`awbc_lr` |
+| 20,000–60,000 | 保持 `4e-5` | `awbc_lr`、`decay_start_steps` |
+| 60,000–100,000 | 余弦下降至 `1e-5` | `total_steps`、`min_lr` |
+
+两种模式都使用 `awbc_lr` 指定初训结束至最终衰减开始时的学习率。新实验可以从同一配置的断点续跑。旧版断点不兼容，请用新的 `--root` 启动实验。
+
+接管入口在预检中会额外验证两次合并后的评分。每轮从同一批失败轨迹执行评分接管和规则接管，合并成功且距离达标的轨迹，接管首帧起 TD 清零，历史数据保留原分数。空轮沿用已有训练集。初训后续训 AWBC。
+
+查看 `pipeline.log` 和 `state.json` 可跟踪进度。`completed_steps` 是已提交轮次步数，`global_step` 是最近记录的可恢复步数。轮内断点在 `workspace/training`，每 2,500 步保存一次。轮末保留初训、上一轮、最新模型和 `checkpoints/latest`。长期数据在 `datasets/`，逐轮统计、评测清单和 `summary.csv` 在 `metrics/`。程序会清理工作区，请勿在里面放置个人文件。
+
 (grail-demo-train)=
 ## 2. GRAIL 生成示范并训练 GR00T
 

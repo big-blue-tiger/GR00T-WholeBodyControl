@@ -1,6 +1,7 @@
 """Combine LeRobot v2.1 GRAIL exports for GR00T Advantage-weighted BC."""
 
 import json
+import os
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,7 +40,7 @@ def _column_stats(values):
 
 
 def _merge_episodes(root, info, output, output_info, schema, tasks, episodes, episode_stats, sources,
-                    frame_offset):
+                    frame_offset, *, link_videos=False):
     meta = root / "meta"
     task_map = {}
     for row in _read_rows(meta / "tasks.jsonl"):
@@ -96,25 +97,32 @@ def _merge_episodes(root, info, output, output_info, schema, tasks, episodes, ep
             source_video = _episode_path(root, info, "video_path", old_index, video_key=key)
             destination_video = _episode_path(output, output_info, "video_path", new_index, video_key=key)
             destination_video.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_video, destination_video)
+            if link_videos:
+                os.link(source_video, destination_video)
+            else:
+                shutil.copy2(source_video, destination_video)
 
         updated_stats = dict(stats[old_index])
         updated_stats.update({name: _column_stats(values) for name, values in columns.items()})
         episode_stats.append(dict(episode_index=new_index, stats=updated_stats))
         episodes.append(dict(episode, episode_index=new_index))
-        sources.append(dict(source_map.get(old_index, {}), episode_index=new_index,
+        origin = dict(source_map.get(old_index, {}))
+        if origin.get("source"):
+            origin["source"] = str(root / origin["source"])
+        sources.append(dict(origin, episode_index=new_index,
                             source_dataset=str(root), source_dataset_episode_index=old_index))
         frame_offset += length
     return frame_offset
 
 
-def merge_datasets(demo_dataset, recovery_dataset, output):
+def merge_datasets(demo_dataset, recovery_dataset, output, *, additional=(), link_videos=False):
     """Append a recovery round to unscored D0 or a previously scored mixture."""
     demo_dataset = Path(demo_dataset).resolve()
     recovery_dataset = Path(recovery_dataset).resolve()
     output = Path(output)
-    if demo_dataset == recovery_dataset:
-        raise ValueError("use separate demonstration and recovery datasets")
+    inputs = [demo_dataset, recovery_dataset, *(Path(p).resolve() for p in additional)]
+    if len(set(inputs)) != len(inputs):
+        raise ValueError("a dataset may only be merged once")
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"use a new dataset output directory: {output}")
 
@@ -158,14 +166,18 @@ def merge_datasets(demo_dataset, recovery_dataset, output):
         dataset = Path(temporary) / "dataset"
         meta = dataset / "meta"
         meta.mkdir(parents=True)
-        demo_frames = _merge_episodes(
-            demo_dataset, demo_info, dataset, output_info, schema, tasks, episodes, episode_stats,
-            sources, 0,
-        )
-        total_frames = _merge_episodes(
-            recovery_dataset, recovery_info, dataset, output_info, schema, tasks, episodes, episode_stats,
-            sources, demo_frames,
-        )
+        total_frames = 0
+        for index, root in enumerate(inputs):
+            info = json.loads((root / "meta/info.json").read_text())
+            if index >= 2:
+                keys = ("codebase_version", "robot_type", "fps", "features")
+                if (any(info[key] != recovery_info[key] for key in keys) or info["total_episodes"] < 1
+                        or json.loads((root / "meta/modality.json").read_text()) != modality):
+                    raise ValueError(f"incompatible recovery dataset: {root}")
+            total_frames = _merge_episodes(
+                root, info, dataset, output_info, schema, tasks, episodes, episode_stats, sources,
+                total_frames, link_videos=link_videos,
+            )
         total_episodes = len(episodes)
         total_chunks = (total_episodes - 1) // output_info["chunks_size"] + 1
         video_keys = sum(feature["dtype"] == "video" for feature in recovery_features.values())
@@ -180,5 +192,5 @@ def merge_datasets(demo_dataset, recovery_dataset, output):
         _write_rows(meta / "tasks.jsonl", (dict(task_index=index, task=task) for task, index in tasks.items()))
         write_gr00t_stats(dataset)
         dataset.rename(output)
-    print(f"[Merge] {demo_info['total_episodes']} existing episodes + {recovery_info['total_episodes']} "
+    print(f"[Merge] {demo_info['total_episodes']} existing episodes + {total_episodes - demo_info['total_episodes']} "
           f"recovery episodes, {total_frames} frames -> {output}", flush=True)

@@ -90,7 +90,7 @@ def training_episodes(dataset):
         yield metadata
 
 
-def build_manifest(args):
+def build_manifest(args, *, previous_cases=()):
     import mujoco
     import numpy as np
 
@@ -111,6 +111,9 @@ def build_manifest(args):
             raise ValueError(f"Exported task and source task disagree for episode {index}")
     used_seeds = set()
     training_positions = defaultdict(set)
+    for case in previous_cases:
+        used_seeds.add(case["seed"])
+        training_positions[case["object_key"]].add(tuple(case["object_initial"][:3]))
     excluded = (training_episodes(dataset) for dataset in args.exclude_dataset)
     for group in (training, *excluded):
         for ep in group:

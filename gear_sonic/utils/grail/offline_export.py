@@ -9,7 +9,7 @@ import numpy as np
 from .offline_data import mask_recovery_advantage, recovery_step
 
 
-def export(args):
+def export(args, *, training_dataset=False):
     from .offline_data import score_rows, select_episodes
 
     selected = select_episodes(args.traces, args.labels)
@@ -32,7 +32,7 @@ def export(args):
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".lerobot-", dir=args.output.parent) as temporary:
         dataset = Path(temporary) / "dataset"
-        _export_episodes(args.traces, args.renders, dataset, selected, scores)
+        _export_episodes(args.traces, args.renders, dataset, selected, scores, training_dataset=training_dataset)
         dataset.rename(args.output)
     print(f"[Export] {len(selected)} episodes -> {args.output}", flush=True)
 
@@ -95,7 +95,7 @@ def save_advantage_plot(path, advantages, episode_index, source_episode_index):
     figure.savefig(path, dpi=140)
 
 
-def _export_episodes(traces, renders, output, selected, scores=None):
+def _export_episodes(traces, renders, output, selected, scores=None, *, training_dataset=False):
     import mujoco
 
     from gear_sonic.data.exporter import Gr00tDataExporter
@@ -121,7 +121,7 @@ def _export_episodes(traces, renders, output, selected, scores=None):
         "next.done": dict(dtype="bool", shape=(1,), names=None),
         "source.episode_index": dict(dtype="int64", shape=(1,), names=None),
     })
-    if scores is not None:
+    if scores is not None or training_dataset:
         features["td_advantage"] = dict(dtype="float32", shape=(1,), names=None)
     full_modality = get_modality_config_sonic_vla(robot)
     modality = {
@@ -138,7 +138,9 @@ def _export_episodes(traces, renders, output, selected, scores=None):
         save_root=output, fps=50, features=features, modality_config=modality,
         task=scene["task"], script_config=scene, robot_type="unitree_g1_sonic", preencoded_videos=True,
     )
-    if scores is not None:
+    if training_dataset:
+        (output / "meta" / "sources").mkdir(parents=True)
+    elif scores is not None:
         advantage_debug = output / "debug" / "advantage"
         advantage_debug.mkdir(parents=True)
     model_path = None
@@ -183,12 +185,16 @@ def _export_episodes(traces, renders, output, selected, scores=None):
             columns["td_advantage"] = load_td_advantage(
                 scores[path.parent.name]["local_score"], trace, takeover=recovery_step(meta)
             )
+        elif training_dataset:
+            if recovery_step(meta) is not None:
+                raise ValueError("recovery export requires TD scores")
+            columns["td_advantage"] = np.zeros(n, dtype=np.float32)
         exporter.save_preencoded_episode(
             columns, {"observation.images.ego_view": rendered / "ego_view.mp4"},
             {"observation.images.ego_view": info["video_stats"]}, task=meta["task"],
         )
         episode_index = exporter.meta.total_episodes - 1
-        if scores is not None:
+        if scores is not None and not training_dataset:
             save_advantage_plot(
                 advantage_debug / f"episode_{episode_index:06d}.png",
                 columns["td_advantage"], episode_index, meta["episode_index"],
@@ -198,6 +204,11 @@ def _export_episodes(traces, renders, output, selected, scores=None):
                      source=str(path.resolve()))
         if "object_key" in meta:
             entry["object_key"] = meta["object_key"]
+        if training_dataset:
+            # Keep placement/seed provenance readable after the trace workspace is removed.
+            relative = f"meta/sources/episode_{episode_index:06d}.json"
+            (output / relative).write_text(json.dumps(meta, allow_nan=False))
+            entry.update(source=relative, **meta["pipeline_source"])
         mapping.append(entry)
         if is_gr00t_rollout:
             distance = meta["min_target_distance_m"]
