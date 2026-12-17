@@ -7,7 +7,7 @@ python -m gear_sonic.scripts.grail_train_loop_no_recovery
 
 from gear_sonic.scripts import grail_train_loop as loop
 
-DEFAULT_ROOT = loop.ROOT / "outputs/grail_10obj_100k_dec14_no_recovery"
+DEFAULT_ROOT = loop.ROOT / "outputs/grail_lab100_10obj_100k_no_recovery"
 
 
 def defaults():

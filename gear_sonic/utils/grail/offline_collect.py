@@ -19,7 +19,7 @@ from gear_sonic.utils.mujoco_sim import gemini336l
 
 from .assets import collection_objects as collection_objects
 from .offline_sim import simulation_worker
-from .offline_task import OFFLINE_TASKS, release_position_world
+from .offline_task import OFFLINE_TASKS
 
 
 def json_default(value):
@@ -106,32 +106,21 @@ class Decoder:
         self.directory.cleanup()
 
 
-def build_offline_scene(args, object_key, *, task=None):
+def build_offline_scene(args, object_key):
     from .scene import build_scene
 
-    model, config, manifest = build_scene(
+    return build_scene(
         args.robot_scene.resolve(), args.scene_config.resolve(),
         args.dataset_dir, object_key, args.cache_dir,
     )
-    release_position = (
-        task.release_position_scene if task else config.get("offline_release_position_scene")
-    )
-    if release_position is not None:
-        release_position = release_position_world(config, release_position)
-    return model, config, manifest, release_position
 
 
-def prepare_scene(args, output, object_key, *, no_3dgs=False):
+def prepare_scene(args, output, object_key):
     import mujoco
 
     task_name = getattr(args, "task_name", None)
     task = OFFLINE_TASKS[task_name] if task_name is not None else None
-    model, config, manifest, release_position = build_offline_scene(args, object_key, task=task)
-    background = config.get("isaac_scene", {})
-    if no_3dgs and background:
-        background["enabled"] = False
-    if "asset_path" in background:
-        background["asset_path"] = os.path.relpath(background["asset_path"], output)
+    model, config, manifest = build_offline_scene(args, object_key)
     manifest["source"] = os.path.relpath(manifest["source"], output)
     # Dependency names remain relative to the dataset's object_usd/ parent.
     manifest["dependencies"] = {
@@ -142,9 +131,9 @@ def prepare_scene(args, output, object_key, *, no_3dgs=False):
         config=config, manifest=manifest, fps=50, width=gemini336l.WIDTH, height=gemini336l.HEIGHT,
         initial_pose=os.path.relpath(args.initial_pose, output),
         checkpoint=os.path.relpath(args.checkpoint, output),
-        decoder=os.path.relpath(args.decoder_model, output), task=task.prompt if task else args.task,
+        decoder=os.path.relpath(args.decoder_model, output), task=task or args.task,
         scene_config=os.path.relpath(args.scene_config, output), object_key=object_key,
-        release_position=release_position, release_override=not args.no_release_override,
+        release_override=not args.no_release_override,
         mujoco_version=mujoco.__version__,
     )
     if task_name is not None:
@@ -190,7 +179,7 @@ def collect(args, *, pending=None):
     output.mkdir(parents=True, exist_ok=True)
     scene_dirs = {key: output / "objects" / key if len(keys) > 1 else output for key in keys}
     if len(keys) > 1:
-        index = dict(task=task.prompt if task else args.task, episodes_per_object=episodes_per_object, objects={
+        index = dict(task=task or args.task, episodes_per_object=episodes_per_object, objects={
             key: str((directory / "scene.json").relative_to(output)) for key, directory in scene_dirs.items()
         })
         if task_name is not None:

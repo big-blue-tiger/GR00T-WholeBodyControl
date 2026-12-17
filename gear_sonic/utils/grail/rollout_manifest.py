@@ -8,9 +8,10 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile
 
+from .lab_scene import check_layout, scene_digest
 from .offline_render import digest_file
 
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 3
 SCENE_INPUTS = ("initial_pose", "robot_scene", "scene_config")
 PLACEMENT_FIELDS = {"object_initial": 7, "robot_initial": 7, "release": 3}
 
@@ -25,7 +26,7 @@ def json_digest(value):
 
 
 def scene_identity(args):
-    return {name: digest_file(getattr(args, name)) for name in SCENE_INPUTS}
+    return {name: digest_file(getattr(args, name)) for name in SCENE_INPUTS} | {"lab100": scene_digest()}
 
 
 def checkpoint_identity(path):
@@ -52,7 +53,7 @@ def load_manifest(path):
             or not isinstance(manifest.get("episodes"), list) or not manifest["episodes"]):
         raise ValueError(f"Expected a nonempty version {MANIFEST_VERSION} evaluation manifest: {path}")
     inputs = manifest.get("scene_inputs", {})
-    if not isinstance(inputs, dict) or set(inputs) != set(SCENE_INPUTS) or any(
+    if not isinstance(inputs, dict) or set(inputs) != {*SCENE_INPUTS, "lab100"} or any(
         not isinstance(value, str) or len(value) != 64 for value in inputs.values()
     ):
         raise ValueError(f"Missing or invalid scene hashes in {path}")
@@ -68,6 +69,7 @@ def load_manifest(path):
         if not isinstance(task, str) or not task.strip():
             raise ValueError(f"Missing task for episode {index} in {path}")
         seeds.add(seed)
+        check_layout(row.get("layout"))
         for name, size in PLACEMENT_FIELDS.items():
             vector = row.get(name)
             if not isinstance(vector, list) or len(vector) != size or not all(
@@ -137,7 +139,7 @@ def build_manifest(args, *, previous_cases=()):
     rng = np.random.default_rng(args.seed)
     episodes = [None] * sum(map(len, by_object.values()))
     for key in keys:
-        model, config, asset, target = build_offline_scene(args, key)
+        model, config, asset = build_offline_scene(args, key)
         planner = CarryPlannerConfig(**config["planner"])
         data = mujoco.MjData(model)
         blocked_positions = training_positions[key]
@@ -148,9 +150,8 @@ def build_manifest(args, *, previous_cases=()):
                     continue
                 plan, reset = reset_scene(
                     model, data, config, asset, initial, np.random.default_rng(seed), planner,
-                    release_position=target,
                 )
-                prompt = describe_task(DEFAULT_TASK_TEMPLATE, key, plan.sparse[0, 1])
+                prompt = describe_task(DEFAULT_TASK_TEMPLATE, key, plan.turn_angle, reset["layout"]["target_id"])
                 if task is not None and prompt != task:
                     continue
                 position = tuple(reset["object_initial"][:3])
@@ -163,7 +164,7 @@ def build_manifest(args, *, previous_cases=()):
             blocked_positions.add(position)
             episodes[index] = dict(episode_index=index, object_key=key, task=prompt, seed=seed,
                                    object_initial=reset["object_initial"], robot_initial=data.qpos[:7].tolist(),
-                                   release=reset["release"])
+                                   release=reset["release"], layout=reset["layout"], turn_angle=plan.turn_angle)
     if scene_identity(args) != inputs:
         raise ValueError("Scene inputs changed while generating the evaluation manifest")
     return dict(version=MANIFEST_VERSION, scene_inputs=inputs, episodes=episodes)
@@ -180,6 +181,8 @@ def publish_manifest(path, manifest):
 
 
 def check_case(episode, meta, location):
+    if meta["reset"]["layout"] != episode["layout"]:
+        raise ValueError(f"Episode layout disagrees with the manifest: {location}")
     for key in ("episode_index", "object_key", "seed", "task"):
         if meta.get(key) != episode[key]:
             raise ValueError(f"Episode {episode['episode_index']} {key} disagrees with the manifest: {location}")
@@ -188,6 +191,8 @@ def check_case(episode, meta, location):
 def check_placement(episode, reset, robot_initial):
     import numpy as np
 
+    if reset["layout"] != episode["layout"] or not np.isclose(reset["turn_angle"], episode["turn_angle"]):
+        raise ValueError(f"Episode {episode['episode_index']} layout differs from the frozen placement")
     placement = {**reset, "robot_initial": robot_initial}
     for name, size in PLACEMENT_FIELDS.items():
         vector = np.asarray(placement[name])
@@ -213,6 +218,8 @@ def episode_complete(output, episode, checkpoint, steps):
     try:
         meta, trace = load_episode(metadata)
         info = read_json(render_dir / "render.json")
+        if info.get("layout") != episode["layout"]:
+            return False
         if (meta["transitions"], meta["fps"], info["frames"]) != (steps, 50, steps):
             return False
         if meta["label"] not in ("success", "failure") or not (render_dir / "ego_view.mp4").stat().st_size:

@@ -347,7 +347,7 @@ class SimLoopConfig(BaseConfig):
     """Camera renderer. Isaac/both automatically publish images in a separate process."""
 
     no_3dgs: bool = False
-    """Render the tabletop, floor and red bin box in Isaac without the 3DGS background."""
+    """Lab100 always renders the full USD layout without 3DGS."""
 
     isaac_headless: bool = False
     """Hide the Isaac RTX image preview while continuing offscreen rendering."""
@@ -376,10 +376,6 @@ class SimLoopConfig(BaseConfig):
     """On reset, advance to the next prepared object in basename order."""
 
     grail_seed: int = 42
-    grail_recovery: bool = False
-    """Sample nearby failed-grasp starts and reset every five simulation seconds."""
-    grail_recovery_checkpoint: Optional[str] = None
-    """Policy checkpoint used for the recovery hand primitives, if overridden."""
     grail_cache_dir: Optional[str] = None
     """Override the preconverted asset directory for the selected dataset."""
     grail_observation_endpoint: str = "tcp://127.0.0.1:5560"

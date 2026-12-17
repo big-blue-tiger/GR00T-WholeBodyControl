@@ -1,4 +1,4 @@
-"""Serve the red-bin GR00T policy in the gr00t-n17 environment."""
+"""Serve the Lab100 GR00T policy in the gr00t-n17 environment."""
 
 import argparse
 import os
@@ -87,7 +87,7 @@ def main():
         }
         rgb = bytes(np.prod(RGB_SHAPE))
         for step, (object_key, turn) in enumerate((("plastic_bottle", 0), ("apple", 1))):
-            prompt = describe_task(DEFAULT_TASK_TEMPLATE, object_key, turn)
+            prompt = describe_task(DEFAULT_TASK_TEMPLATE, object_key, turn, "RedBin_01")
             get_action_rgb(-1, step, rgb, state, prompt)
 
     with PolicyServer(policy, host="127.0.0.1", port=args.port) as server:

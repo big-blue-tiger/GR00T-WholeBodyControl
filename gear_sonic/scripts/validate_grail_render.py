@@ -30,6 +30,8 @@ def validate(traces, renders):
         meta, trace = load_episode(path)
         destination = renders / path.parent.name
         result = json.loads((destination / "render.json").read_text())
+        if result.get("layout") != meta["reset"]["layout"]:
+            raise ValueError(f"Rendered layout does not match trajectory: {path}")
         n = meta["transitions"]
         if result["frames"] != n or result["fps"] != 50:
             raise ValueError(f"incorrect completion marker: {path}")
@@ -61,6 +63,8 @@ def validate(traces, renders):
         results.append(
             dict(
                 episode=meta["episode_index"],
+                scene_id=result["layout"]["scene_id"],
+                target=result["layout"]["target_id"],
                 env_id=meta["env_id"],
                 frames=count,
             )

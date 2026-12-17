@@ -7,6 +7,8 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
+from .lab_scene import check_layout
+
 SUCCESS_DISTANCE_M = 0.2
 
 
@@ -72,6 +74,10 @@ def score_rows(scores, traces):
 def load_episode(path):
     path = Path(path)
     metadata = json.loads(path.read_text())
+    reset = metadata["reset"]
+    layout = check_layout(reset.get("layout"))
+    if not np.allclose(reset["release"], layout["release"], atol=1e-6, rtol=0):
+        raise ValueError(f"Release position does not match Lab100 layout: {path}")
     with np.load(path.parent / "trace.npz", allow_pickle=False) as archive:
         trace = dict(archive)
     n = metadata["transitions"]

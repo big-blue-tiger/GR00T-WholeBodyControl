@@ -1,4 +1,4 @@
-"""Run the red-bin task with GR00T inference and one Isaac RGB frame per step."""
+"""Run the Lab100 task with GR00T inference and one Isaac RGB frame per step."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -246,7 +246,7 @@ def collect(args, app, keys, check_stop):
             check_stop()
             scene_dir = objects_dir / key
             if key not in prepared:
-                prepare_scene(args, scene_dir, key, no_3dgs=args.no_3dgs)
+                prepare_scene(args, scene_dir, key)
                 prepared.add(key)
             model, scene, initial = load_environment_scene(scene_dir)
             env = OfflineEnvironment(
@@ -271,6 +271,7 @@ def collect(args, app, keys, check_stop):
             for episode, seed, case in episodes:
                 check_stop()
                 env.start_episode(episode, seed)
+                visual.set_layout(env.reset_details["layout"])
                 if case is not None:
                     if env.task_description != case["task"]:
                         raise ValueError(f"Episode {episode} task differs from the frozen placement")
@@ -286,7 +287,7 @@ def collect(args, app, keys, check_stop):
                         env, visual, decoder, infer, encode, pending,
                         synchronous=synchronous, check_stop=check_stop,
                     )
-                    encoder.submit(video.finish, env.trace["sim_time"][:-1]).result()
+                    encoder.submit(video.finish, env.trace["sim_time"][:-1], env.reset_details["layout"]).result()
                 finally:
                     encoder.submit(video.close).result()
                 path = env.save()
@@ -428,7 +429,7 @@ def prepare_pending_cases(args, pending, lock_fd):
             # Build at the same directory depth so the scene's relative asset paths stay valid.
             with TemporaryDirectory(dir=objects) as temporary:
                 staging = Path(temporary)
-                prepare_scene(args, staging, key, no_3dgs=args.no_3dgs)
+                prepare_scene(args, staging, key)
                 staging.rename(scene)
 
     for ep in pending:
@@ -460,13 +461,13 @@ def run_manifest(args):
 
     manifest = load_manifest(args.episode_manifest)
     if manifest["scene_inputs"] != scene_identity(args):
-        raise ValueError("The initial pose, scene config or robot model differs from the manifest")
+        raise ValueError("Lab100 assets, initial pose, scene config or robot model differ from the manifest")
     episodes = manifest["episodes"]
     checkpoint = checkpoint_identity(args.checkpoint)
     identity = dict(manifest_sha256=json_digest(manifest), checkpoint=checkpoint,
                     decoder_sha256=digest_file(args.decoder_model), steps=args.steps, task=args.task)
     if args.no_3dgs:
-        identity.update(no_3dgs=True, mesh_red_bin=True)
+        identity.update(no_3dgs=True)
     keys = collection_objects(args.dataset_dir, (ep["object_key"] for ep in episodes), args.cache_dir)
     check_object_count(args, keys)
     if not args.resume:
@@ -530,7 +531,7 @@ def main():
     )
     parser.add_argument("--scene-config", type=Path, default=ROOT / "gear_sonic/config/grail/apple_2.yaml")
     parser.add_argument("--no-3dgs", action="store_true",
-                        help="Render the tabletop, floor and red bin box without 3DGS")
+                        help="Lab100 always renders the full USD layout without 3DGS")
     parser.add_argument(
         "--robot-scene", type=Path, default=ROOT / "gear_sonic/data/robot_model/model_data/g1/scene_43dof.xml",
     )

@@ -14,7 +14,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade
 
 from .gemini336l import SIZE as EGO_SIZE, native_rgb336, uses_projection
 from .isaac_background import BackgroundRenderer, uses_layered_rendering
-from .scene_visual import SceneVisual, add_gaussian_scene, add_occlusion_proxy, add_red_bin
+from .scene_visual import SceneVisual, add_gaussian_scene, add_occlusion_proxy
 
 
 ROBOT_SUBTREE = "/g1_29dof_with_hand_rev_1_0"
@@ -239,8 +239,21 @@ class IsaacVisual:
         # would re-enable eco mode whenever this stopped timeline is paused.
         omni.timeline.get_timeline_interface().stop()
         app.set_setting("/rtx/ecoMode/enabled", False)
-        omni.usd.get_context().new_stage()
-        stage = omni.usd.get_context().get_stage()
+        ctx = omni.usd.get_context()
+        self.lab100 = bool(scene_config and scene_config.get("lab100"))
+        self.layout = None
+        if self.lab100:
+            from gear_sonic.utils.grail.lab_scene import PACKAGE
+
+            if not ctx.open_stage(str(PACKAGE)):
+                raise RuntimeError(f"Cannot open {PACKAGE}")
+        else:
+            ctx.new_stage()
+        stage = ctx.get_stage()
+        if self.lab100:
+            # The package is read-only. Keep robot, camera and task edits
+            # above the replaceable layout sublayer in the session.
+            stage.SetEditTarget(stage.GetSessionLayer())
         has_gaussians = bool(scene_config and scene_config.get("enabled", False))
         camera_type = EgoCamera if background_only else VisualPuppet
         self.puppet = camera_type(stage, model, centered_camera=has_gaussians)
@@ -251,17 +264,16 @@ class IsaacVisual:
         mujoco.mj_forward(model, initial)
         self.scene = None
         if not background_only:
-            show_colliders = not has_gaussians or scene_config.get("show_colliders", False)
+            show_colliders = (not has_gaussians and not self.lab100) or scene_config.get("show_colliders", False)
             self.scene = SceneVisual(stage, model, show_colliders=show_colliders,
                                      object_asset_path=object_asset_path)
             if layered:
                 add_occlusion_proxy(stage, scene_config)
-            else:
-                ground_z = self._add_ground(stage, model, initial, texture_dir, visible=show_colliders)
-                if not has_gaussians and scene_config and scene_config.get("red_bin_target") is not None:
-                    add_red_bin(stage, scene_config, ground_z)
-        light = UsdLux.DomeLight.Define(stage, "/DomeLight")
-        light.CreateIntensityAttr(1000)
+            elif not self.lab100:
+                self._add_ground(stage, model, initial, texture_dir, visible=show_colliders)
+        if not self.lab100:
+            light = UsdLux.DomeLight.Define(stage, "/DomeLight")
+            light.CreateIntensityAttr(1000)
         self.puppet.update(initial)
         rep.orchestrator.set_capture_on_play(False)
         self.product = rep.create.render_product("/EgoCamera", self.puppet.capture_size)
@@ -308,6 +320,37 @@ class IsaacVisual:
                 raise
             print(f"[Render] Parallel Isaac layers ready; NuRec background PID {self.background.process.pid}.",
                   flush=True)
+
+    def set_layout(self, layout):
+        """Apply a complete layout before rendering the first state of an episode."""
+        if not self.lab100:
+            raise ValueError("Expected a Lab100 stage")
+        if layout == self.layout:
+            return
+        import importlib
+        import omni.timeline
+        import omni.usd
+        from gear_sonic.utils.grail.lab_scene import check_layout, ROOT
+
+        check_layout(layout)
+        omni.timeline.get_timeline_interface().stop()
+        stage = self.scene.stage
+        loader = importlib.import_module("gear_sonic.data.scene.100scene.load_scene")
+        loader.apply_layout(stage, ROOT / layout["file"])
+        anchor = UsdGeom.Xformable(stage.GetPrimAtPath(layout["anchor"]))
+        center = anchor.ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
+        if not np.allclose(center, layout["center"], atol=1e-5, rtol=0):
+            raise ValueError(f"Release anchor changed in {layout['file']}")
+        # Resolve newly activated assets with physics stopped. Do not append
+        # these updates to the trajectory or advance the episode clock.
+        ctx = omni.usd.get_context()
+        for _ in range(600):
+            self.app.update()
+            if not ctx.get_stage_loading_status()[2]:
+                break
+        else:
+            raise TimeoutError(f"Could not finish loading {layout['file']}")
+        self.layout = layout
 
     def _add_ground(self, stage, model, initial, texture_dir, *, visible):
         floor_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "floor")

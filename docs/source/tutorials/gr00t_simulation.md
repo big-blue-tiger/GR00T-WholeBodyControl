@@ -1,4 +1,6 @@
-# GR00T 红桶任务采集与在线推理
+# GR00T 实验室搬运任务采集与在线推理
+
+先准备[实验室布局和物体资产](grail_carry.md#grail-lab100)。同步与异步模式每回合只选一次布局，模型输入、MP4 和实时预览使用相同的 Isaac 画面。推理请求中的 prompt 按抓取物体、转向程度和终点生成，例如 `Pick up the apple from the table, turn sharply back to the left, and release it above the red bin.` GR00T 直接预测动作，抓稳后修正的 sparse command 用于 GRAIL 控制、评分及接管。
 
 (gr00t-sync-collect)=
 ## 3. GR00T 离线同步推理、采集与评分
@@ -21,7 +23,7 @@ ssh -t -p 9980 yuguanchao@zz.irmv.top \
 ```bash
 source /opt/conda/etc/profile.d/conda.sh
 conda activate gr00t-n17
-MODEL_DIR=/home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_fullpass
+MODEL_DIR=/home/Isaac-GR00T/outputs/lab100_10obj_dataset
 
 python -u -m gear_sonic.scripts.run_gr00t_server \
   --gr00t-repo /home/Isaac-GR00T --model-dir "$MODEL_DIR" --device cuda:0 --port 5550 --compile
@@ -36,7 +38,7 @@ python -u -m gear_sonic.scripts.run_gr00t_server \
 ```bash
 source /opt/conda/etc/profile.d/conda.sh
 conda activate gr00t-sim
-MODEL_DIR=/home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_fullpass
+MODEL_DIR=/home/Isaac-GR00T/outputs/lab100_10obj_dataset
 RUN_DIR="outputs/gr00t_rollouts/$(date +%Y%m%d_%H%M%S)-$$"
 
 POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" OUTPUT_DIR="$RUN_DIR" \
@@ -45,7 +47,7 @@ POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" OUTPUT_DIR="$RUN_DIR" \
 
 - `--inference-mode sync` 每 10 个控制步暂停仿真，等待新动作。
 - `--cycle-objects` 轮换物体，`--num-envs 4` 开启四路并行，去掉两项可试跑单回合。
-- `--no-3dgs` 将模型输入、录像和预览切换到带红色方块的网格场景。
+- `--no-3dgs` 可以省略，默认渲染完整实验室。每回合的 `episode.json` 中 `reset.layout` 与对应的 `render.json` 中 `layout` 应一致。
 
 (gr00t-10obj-eval)=
 ### 10 个物体的 checkpoint 同步评测
@@ -54,9 +56,9 @@ POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" OUTPUT_DIR="$RUN_DIR" \
 
 ```bash
 STEP=10000
-MODEL_DIR=/home/Isaac-GR00T/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs/checkpoint-$STEP
+MODEL_DIR=/home/Isaac-GR00T/outputs/lab100_10obj_dataset/checkpoint-$STEP
 ASSETS=gear_sonic/data/grail/10obj
-RUN_DIR="outputs/gr00t_10obj_eval/checkpoint-$STEP/sync"
+RUN_DIR="outputs/lab100_10obj_eval/checkpoint-$STEP/sync"
 
 POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" OUTPUT_DIR="$RUN_DIR" \
   bash gear_sonic/scripts/run_grail_carry.sh \
@@ -72,15 +74,15 @@ POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" OUTPUT_DIR="$RUN_DIR" \
 沿用上方的 `ASSETS`，生成避开示范种子和已记录初始位置的评测清单。
 
 ```bash
-DEMO_DATASET=outputs/throw_trash_into_bin_10obj_dataset_no-3dgs
-MANIFEST=outputs/gr00t_10obj_eval/episodes.json
+DEMO_DATASET=outputs/lab100_10obj_dataset
+MANIFEST=outputs/lab100_10obj_eval/episodes.json
 
 python -m gear_sonic.scripts.build_gr00t_episode_manifest \
   --dataset "$DEMO_DATASET" --object-asset-dir "$ASSETS" \
   --episodes-per-object 10 --seed 20261202 --output "$MANIFEST"
 ```
 
-首次运行时将 `RUN_DIR` 设为新目录，按同一份清单评测各 checkpoint。
+清单会冻结场景编号、布局摘要、初始化位姿、释放点和提示词。首次运行时将 `RUN_DIR` 设为新目录，按同一份清单评测各 checkpoint。
 
 ```bash
 POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" OUTPUT_DIR="$RUN_DIR" \
@@ -127,7 +129,7 @@ python -m gear_sonic.scripts.grail_offline export \
 ```bash
 source /opt/conda/etc/profile.d/conda.sh
 conda activate gr00t-sim
-MODEL_DIR=/home/Isaac-GR00T/outputs/throw_trash_into_bin_n17_recovery_weighted
+MODEL_DIR=/home/Isaac-GR00T/outputs/lab100_10obj_recovery_weighted
 
 POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" \
   bash gear_sonic/scripts/run_grail_carry.sh --cycle-objects --inference-mode async
@@ -139,7 +141,7 @@ POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" \
 
 ```bash
 POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" \
-  OUTPUT_DIR="outputs/gr00t_10obj_eval/checkpoint-$STEP/async" \
+  OUTPUT_DIR="outputs/lab100_10obj_eval/checkpoint-$STEP/async" \
   bash gear_sonic/scripts/run_grail_carry.sh \
   --inference-mode async --object-asset-dir "$ASSETS" \
   --all-objects --expected-objects 10 --episodes-per-object 10 --seed 20261202 --no-3dgs

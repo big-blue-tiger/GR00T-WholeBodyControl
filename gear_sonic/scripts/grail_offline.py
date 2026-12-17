@@ -61,7 +61,7 @@ def parser():
     task.add_argument("--task-name", choices=OFFLINE_TASKS,
                       help="named task defining the release target and episode prompt")
     task.add_argument("--task", default=DEFAULT_TASK_TEMPLATE,
-                      help="custom episode prompt with optional {object} and {turn} placeholders")
+                      help="custom episode prompt with optional {object}, {target} and {turn} placeholders")
     p.add_argument("--no-release-override", action="store_true",
                    help="Disable forced-open hands and latent hold on release requests")
     commands.add_parser("benchmark", parents=[p], add_help=False,
@@ -105,7 +105,7 @@ def parser():
     p.add_argument("--active-render-envs", type=positive_int,
                    help="limit active jobs without invalidating previously rendered episodes on resume")
     p.add_argument("--encode-workers", type=positive_int, default=4)
-    p.add_argument("--no-3dgs", action="store_true", help="Render the tabletop, floor and red bin box without 3DGS")
+    p.add_argument("--no-3dgs", action="store_true", help="Lab100 always renders the full USD layout without 3DGS")
     existing = p.add_mutually_exclusive_group()
     existing.add_argument("--overwrite", action="store_true", help="render all episodes again, replacing existing videos")
     existing.add_argument("--resume", action="store_true", help="skip completed episodes and regenerate unfinished output")

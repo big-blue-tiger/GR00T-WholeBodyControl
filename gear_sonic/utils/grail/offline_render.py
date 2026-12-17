@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from gear_sonic.utils.mujoco_sim import gemini336l
+from .lab_scene import check_layout, scene_digest
 
 VISUAL_CONFIG = dict(
     width=gemini336l.WIDTH,
@@ -51,7 +52,8 @@ def source_fingerprint(path, *, digest=digest_file):
     path = Path(path)
     meta = json.loads(path.read_text())
     # Labels and task text do not change pixels; dynamics and visual inputs do.
-    inputs = {"episode_index": meta["episode_index"], "transitions": meta["transitions"]}
+    inputs = {"episode_index": meta["episode_index"], "transitions": meta["transitions"],
+              "layout": check_layout(meta["reset"]["layout"])}
     for key, filename in [
         ("trace", "trace.npz"),
         ("scene", meta["scene"]),
@@ -77,7 +79,8 @@ def pending_episodes(paths, output, fingerprints, render_fingerprint, *, overwri
             except json.JSONDecodeError:
                 result = {}
             if (result.get("source_fingerprint") == fingerprints[str(path)]
-                    and result.get("render_fingerprint") == render_fingerprint):
+                    and result.get("render_fingerprint") == render_fingerprint
+                    and result.get("layout") == json.loads(path.read_text())["reset"]["layout"]):
                 continue
         if video.exists() and not (overwrite or resume):
             raise FileExistsError(f"Video already exists: {video}; use --resume, --overwrite, or a new --output")
@@ -237,15 +240,8 @@ def scene_assets(scene_path, *, no_3dgs=False):
     dataset = source.parent.parent  # object_usd/<object-key>.usd
     dependencies = [dataset / name for name in manifest["dependencies"]]
     background = render_scene_config(scene["config"], no_3dgs=no_3dgs)
-    if background and background.get("enabled"):
-        asset = (scene_path.parent / background["asset_path"]).resolve()
-        background["asset_path"] = str(asset)
-        if asset.name == "scene_combined_3dgs.usda":
-            # Older scene snapshots predate the proxy entry for this scan.
-            background.setdefault("occlusion_proxy", dict(
-                asset_path=str(asset.with_name("scene_combined.usda")),
-                prim_path="/World/Collision/Tabletop",
-            ))
+    if not background or not background.get("lab100"):
+        raise ValueError(f"Lab100 scene required: {scene_path}")
     return source, dependencies, background
 
 
@@ -298,7 +294,7 @@ def render_identity(paths, requested, encode_workers, gpu, *, no_3dgs=False):
         )),
     ]
     return dict(
-        gpu=gpu["name"],
+        lab100=scene_digest(), gpu=gpu["name"],
         memory=gpu["total_mib"],
         driver=gpu["driver"],
         isaac_versions=isaac_versions(),
@@ -408,11 +404,13 @@ def render_episodes(visual, job, pool, scene_path):
                 model = load_replay_model((directory / meta["model"]).resolve())
                 visual.scene.set_object(model, source)
                 scene_path = episode_scene
+            layout = meta["reset"]["layout"]
+            visual.set_layout(layout)
             identifier = meta["episode_index"]
             encoders.send("start", identifier, dict(
                 destination=str(Path(job["output"]) / Path(path).parent.name),
                 started=time.perf_counter(), expected=meta["transitions"], timestamps=prepared["timestamps"],
-                result=dict(episode_index=identifier, capture_history=list(history),
+                result=dict(episode_index=identifier, layout=layout, capture_history=list(history),
                             source_env_id=meta["env_id"], source_fingerprint=job["fingerprints"][path],
                             render_fingerprint=job["render_fingerprint"], render_config=job["render_config"],
                             prepare_s=prepared["prepare_s"]),

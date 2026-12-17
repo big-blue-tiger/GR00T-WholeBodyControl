@@ -176,6 +176,8 @@ def run(options):
                 init_mujoco_renderers()
                 if isaac is not None:
                     isaac.scene.set_object(model, manifest["source"])
+            if isaac is not None and packet.get("layout") is not None:
+                isaac.set_layout(packet["layout"])
             qpos = np.frombuffer(packet["qpos"], dtype="<f8")
             if qpos.shape != (model.nq,) or not np.isfinite(qpos).all():
                 raise ValueError("Invalid MuJoCo state snapshot")

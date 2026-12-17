@@ -12,16 +12,15 @@ import zmq
 
 from gear_sonic.utils.teleop.zmq.zmq_planner_sender import pack_pose_message
 
-from .episode import load_initial_pose, reset_scene
+from .episode import load_initial_pose, refine_turn, reset_scene
 from .observations import Observations
 from .offline_data import SUCCESS_DISTANCE_M, object_position_columns
-from .offline_task import OFFLINE_TASKS, describe_task, release_position_world
+from .offline_task import DEFAULT_TASK_NAME, OFFLINE_TASKS, describe_task
 from .plan import CarryPlannerConfig
 from .task import CarryTask
 from .transport import pack, socket, unpack
 
 EPISODE_DURATION = 25.0
-RECOVERY_DURATION = 5.0
 
 
 class GrailRuntime:
@@ -29,30 +28,21 @@ class GrailRuntime:
         self.env, self.model, self.data = env, env.mj_model, env.mj_data
         self.cfg, self.manifest = env.grail_scene, env.grail_manifest
         self.seed = env.config["GRAIL_SEED"]
-        self.rng = np.random.default_rng(self.seed)
         self.episodes_per_object = env.episodes_per_object
         self.total_episodes = (
             len(env.object_keys) * self.episodes_per_object if self.episodes_per_object is not None else None
         )
         self.completed_episodes = 0
-        self.task_name = env.config.get("GRAIL_TASK_NAME")
-        self.task_profile = OFFLINE_TASKS[self.task_name] if self.task_name is not None else None
+        self.task_name = env.config.get("GRAIL_TASK_NAME") or DEFAULT_TASK_NAME
+        self.task_profile = OFFLINE_TASKS[self.task_name]
         self.duration = EPISODE_DURATION
         self.planner = CarryPlannerConfig(**self.cfg["planner"])
         self.observations = Observations(self.model, self.cfg, self.manifest["bps"])
         self.initial = load_initial_pose(env.config["GRAIL_INITIAL_POSE"])
-        self.recovery = self.recovery_future = self.scene_future = None
-        self.scene_data_future = None
-        if env.config.get("GRAIL_RECOVERY"):
-            from .checkpoints import DEFAULT_CHECKPOINT
-            from .recovery import RecoveryInitializer
-
-            self.recovery_checkpoint = env.config.get("GRAIL_RECOVERY_CHECKPOINT") or DEFAULT_CHECKPOINT
-            self.recovery = RecoveryInitializer(self.model, self.cfg, self.recovery_checkpoint)
-            self.duration = RECOVERY_DURATION
+        self.scene_future = self.scene_data_future = None
         self.reset_executor = (
             ThreadPoolExecutor(max_workers=1, thread_name_prefix="grail-reset")
-            if self.recovery is not None or env.grail_object_cycle else None
+            if env.grail_object_cycle else None
         )
         self.reward_value = None
         if checkpoint := env.config.get("GRAIL_REWARD_VALUE_CHECKPOINT"):
@@ -103,26 +93,17 @@ class GrailRuntime:
     def start_episode(self):
         self.episode += 1
         self.episode_id = f"{self.session}:{self.episode}"
-        scene_rng = self.rng
-        self.episode_metadata = {}
-        # Keep the recovery scene fixed so changes between runs come from the
-        # sampled grasp pose. A finite carry run uses the offline seed schedule.
-        if self.recovery is not None or self.total_episodes is not None:
-            seed = self.seed if self.recovery is not None else self.seed + self.completed_episodes
-            scene_rng = np.random.default_rng(seed)
-            self.episode_metadata["seed"] = seed
-        release_position = None
-        if self.task_profile is not None:
-            release_position = release_position_world(self.cfg, self.task_profile.release_position_scene)
+        seed = self.seed + (self.completed_episodes if self.total_episodes else self.episode - 1)
         self.plan, details = reset_scene(
-            self.model, self.data, self.cfg, self.manifest, self.initial, scene_rng, self.planner,
-            release_position=release_position,
+            self.model, self.data, self.cfg, self.manifest, self.initial, np.random.default_rng(seed), self.planner,
         )
-        if self.task_profile is not None:
-            self.episode_metadata.update(
-                task_name=self.task_name,
-                task=describe_task(self.task_profile.prompt, self.manifest["object_key"], self.plan.sparse[0, 1]),
-            )
+        self.layout = details["layout"]
+        self.reset_details = details
+        self.episode_metadata = dict(
+            seed=seed, task_name=self.task_name, layout=self.layout,
+            task=describe_task(self.task_profile, self.manifest["object_key"], self.plan.turn_angle,
+                               self.layout["target_id"]),
+        )
         self.object_position_columns = object_position_columns(self.model)
         self.min_target_distance = float("inf")
         self.update_target_distance()
@@ -143,18 +124,7 @@ class GrailRuntime:
         self.arm_at = None
         self.step_count = 0
         self.reported_events = set()
-        if self.recovery is None:
-            self.event("reset", **self.episode_metadata, **details)
-            return
-        if self.recovery_future is not None:
-            self.recovery_future.cancel()
-        self.phase = "preparing"
-        # Keep publishing LowState while IK runs. A slow reset on the
-        # simulation thread would make the decoder stop receiving feedback.
-        self.recovery_future = self.reset_executor.submit(
-            self.prepare_recovery, self.data.qpos.copy(),
-            self.data.mocap_pos.copy(), self.data.mocap_quat.copy(), details,
-        )
+        self.event("reset", **(self.episode_metadata | details))
 
     def update_target_distance(self):
         delta = self.data.qpos[self.object_position_columns] - self.plan.final_position
@@ -178,15 +148,6 @@ class GrailRuntime:
                        episodes_per_object=self.episodes_per_object)
         else:
             self.reset(finished=True)
-
-    def prepare_recovery(self, qpos, mocap_pos, mocap_quat, reset_details):
-        scratch = mujoco.MjData(self.model)
-        scratch.qpos[:] = qpos
-        scratch.mocap_pos[:] = mocap_pos
-        scratch.mocap_quat[:] = mocap_quat
-        mujoco.mj_forward(self.model, scratch)
-        recovery_details = self.recovery.apply(scratch, self.rng)
-        return scratch.qpos.copy(), dict(reset_details, recovery=recovery_details)
 
     def send_decoder(self, token, left, right):
         self.decoder.send(
@@ -305,22 +266,8 @@ class GrailRuntime:
                 self.observations = Observations(self.model, self.cfg, self.manifest["bps"])
                 if self.reward_value is not None:
                     self.reward_value.bind_scene(self.observations)
-                if self.recovery is not None:
-                    self.recovery = type(self.recovery)(
-                        self.model, self.cfg, self.recovery_checkpoint
-                    )
             self.scene_future = None
             self.start_episode()
-            return False
-        if self.phase == "preparing":
-            if self.recovery_future.done():
-                qpos, details = self.recovery_future.result()
-                self.recovery_future = None
-                self.data.qpos[:] = qpos
-                mujoco.mj_forward(self.model, self.data)
-                self.phase = "flushing"
-                self.reset_at = time.monotonic()
-                self.event("reset", episode_duration_s=self.duration, **self.episode_metadata, **details)
             return False
         now = time.monotonic()
         self.poll_action()
@@ -390,10 +337,17 @@ class GrailRuntime:
             self.update_target_distance()
             contacts = self.observations.contact_forces(self.data)
             forces, table = contacts
+            was_playing = self.task.playing
             self.task.update(
                 self.step_count, np.linalg.norm(forces, axis=1).sum(), np.linalg.norm(table),
                 self.data.xpos[self.observations.obj],
             )
+            if self.task.playing and not was_playing:
+                turn = refine_turn(self.model, self.data, self.observations.pelvis,
+                                   self.task, self.planner, self.reset_details)
+                self.plan = self.task.plan
+                self.episode_metadata["turn"] = turn
+                self.event("turn", **turn)
             for name, elapsed in self.task.events.items():
                 if name not in self.reported_events:
                     self.event(name, task_seconds=elapsed)

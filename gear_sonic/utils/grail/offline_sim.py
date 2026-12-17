@@ -10,7 +10,7 @@ import traceback
 import mujoco
 import numpy as np
 
-from .episode import load_initial_pose, reset_scene
+from .episode import load_initial_pose, refine_turn, reset_scene
 from .observations import Observations
 from .offline_data import distance_label, object_position_columns
 from .offline_task import describe_task
@@ -38,17 +38,18 @@ def joint_addresses(model, names):
     return model.jnt_qposadr[ids], model.jnt_dofadr[ids]
 
 
-def recorded_plan(env, metadata, trace):
+def recorded_plan(env, metadata, trace, *, initial=False):
     model = env.model
     carry, release = [model.body_mocapid[model.body(f"grail_{name}").id]
                       for name in ("carry", "release")]
-    carry_quat, release_quat = trace["mocap_quat"][0, [carry, release]]
+    record = metadata["reset"] if initial else next(iter(metadata.get("turns", [])), metadata["reset"])
+    carry_quat, release_quat = trace["mocap_quat"][record.get("step", 0), [carry, release]]
     # _carry_plan stores signed yaw in the relative quaternion. A rotation
     # matrix would wrap turns above pi and reverse the recorded sparse command.
     turn = np.empty(4)
     mujoco.mju_mulQuat(turn, release_quat, carry_quat * [1., -1., -1., -1.])
     angle = float(2 * np.arctan2(turn[3], turn[0]))
-    hold_end = round(metadata["reset"]["plan_drop_s"] * PLAN_FPS)
+    hold_end = round(record["plan_drop_s"] * PLAN_FPS)
     turn_end = 0 if abs(angle) <= 1e-6 else max(1, round(abs(angle) / env.planner.angular_speed * PLAN_FPS))
     walk_end = hold_end - max(1, round(env.planner.hold_s * PLAN_FPS))
     if not 0 <= turn_end <= walk_end < hold_end:
@@ -56,8 +57,12 @@ def recorded_plan(env, metadata, trace):
     sparse = np.zeros((hold_end + 1, 2), dtype=np.float32)
     sparse[:turn_end, 1] = angle
     carry_pos, release_pos = trace["mocap_pos"][0, [carry, release]]
+    if not np.allclose(release_pos, metadata["reset"]["layout"]["release"], rtol=0, atol=1e-6):
+        raise ValueError("Recorded release marker differs from the episode layout")
+    if not np.isclose(angle, record["turn_angle"], rtol=0, atol=1e-6):
+        raise ValueError("Recorded turn differs from the episode plan")
     return CarryPlan(carry_pos, carry_quat, release_pos, release_quat, sparse,
-                     np.asarray(metadata["reset"]["base_goal_xy"]), turn_end, walk_end,
+                     np.asarray(record["base_goal_xy"]), turn_end, walk_end,
                      hold_end, angle, (walk_end - turn_end) * env.planner.walk_speed / PLAN_FPS)
 
 
@@ -93,17 +98,18 @@ class OfflineEnvironment:
 
     def start_episode(self, episode, seed):
         self.recovery = None
+        self.turns = []
         self.episode, self.seed, self.step_index = episode, seed, 0
         self.plan, self.reset_details = reset_scene(
             self.model, self.data, self.cfg, self.manifest, self.initial,
             np.random.default_rng(seed), self.planner,
-            release_position=self.scene.get("release_position"),
         )
         self.task = CarryTask(
             self.plan, self.planner.pickup_settle_s, release_by_distance=self.release_by_distance,
         )
         self.task_description = describe_task(
-            self.scene["task"], self.scene["object_key"], self.plan.sparse[0, 1]
+            self.scene["task"], self.scene["object_key"], self.plan.turn_angle,
+            self.reset_details["layout"]["target_id"],
         )
         self.observations.reset()
         n = self.steps
@@ -136,7 +142,9 @@ class OfflineEnvironment:
         self.step_index = 0
         mujoco.mj_resetData(self.model, self.data)
         load_boundary(self, trace, 0)
-        self.plan = recorded_plan(self, metadata, trace)
+        self.reset_details = metadata["reset"]
+        self.turns = []
+        self.plan = recorded_plan(self, metadata, trace, initial=True)
         self.task = CarryTask(
             self.plan, metadata.get("pickup_settle_s", self.cfg["planner"].get("pickup_settle_s", 2.0)),
             pickup_contact_window=metadata.get("pickup_contact_window"),
@@ -259,10 +267,15 @@ class OfflineEnvironment:
         start = time.perf_counter()
         contacts = self.observations.contact_forces(self.data)
         forces, table = contacts
+        was_playing = self.task.playing
         self.task.update(
             self.step_index, np.linalg.norm(forces, axis=1).sum(), np.linalg.norm(table),
             self.data.xpos[self.observations.obj],
         )
+        if self.task.playing and not was_playing:
+            self.turns.append(refine_turn(self.model, self.data, self.observations.pelvis,
+                                          self.task, self.planner, self.reset_details))
+            self.plan = self.task.plan
         self.timing["task_contact_s"] += time.perf_counter() - start
         return contacts
 
@@ -297,6 +310,7 @@ class OfflineEnvironment:
                 self.source_metadata, recovery=self.recovery, **result,
                 task_events=self.task.events | self.prefix_task_events,
             )
+        metadata["turns"] = self.turns
         pending_metadata = directory / "episode.json.tmp"
         pending_metadata.write_text(json.dumps(metadata, indent=2))
         pending_metadata.replace(directory / "episode.json")

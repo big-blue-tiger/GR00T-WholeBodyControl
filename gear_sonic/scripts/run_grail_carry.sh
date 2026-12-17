@@ -102,15 +102,7 @@ DATASET_DIR=${DATASET_DIR:-gear_sonic/data/grail/1600obj}
 DEFAULT_INITIAL_POSE=gear_sonic/config/grail/carry_initial_pose.json
 cache_args=()
 object_args=()
-mode_args=(--grail-cycle-objects)
 episode_log=outputs/grail-episodes.jsonl
-if [[ ${1:-} == --recovery ]]; then
-  mode_args=(--grail-recovery --grail-recovery-checkpoint "$CHECKPOINT")
-  episode_log=outputs/grail-recovery-episodes.jsonl
-  DEFAULT_INITIAL_POSE=gear_sonic/data/grail/init_g1_state/pickup_table__alcohol_1__000_first_frame.pkl
-  OBJECT_KEY=${OBJECT_KEY:-pickup_table__soap_dispenser_0__001}
-  shift
-fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
   exec "$SIM_PYTHON" -m gear_sonic.scripts.run_sim_loop --help
 fi
@@ -142,7 +134,7 @@ gnome-terminal --window --title="GRAIL - Simulation" --working-directory="$ROOT"
   --dataset-dir "$DATASET_DIR" \
   --initial-pose-file "$INITIAL_POSE" \
   --scene-config gear_sonic/config/grail/apple_2.yaml \
-  "${object_args[@]}" "${cache_args[@]}" --grail-seed "${GRAIL_SEED:-42}" "${mode_args[@]}" \
+  "${object_args[@]}" "${cache_args[@]}" --grail-seed "${GRAIL_SEED:-42}" --grail-cycle-objects \
   --grail-reward-value-checkpoint "$REWARD_VALUE_CHECKPOINT" \
   --enable-image-publish --render-backend both --isaac-headless \
   --grail-log "$episode_log" --verbose-timing "$@"

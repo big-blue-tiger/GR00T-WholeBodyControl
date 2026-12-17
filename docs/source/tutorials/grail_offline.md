@@ -2,14 +2,14 @@
 
 ## 10 物体自动训练与同步评测
 
-原有接管实验继续使用 `grail_train_loop`。无接管实验使用独立入口，两个实验各自保存配置、训练集、模型、日志和断点。
+两个入口都使用[实验室多场景任务](grail_carry.md#grail-lab100)。新实验需重新采集，旧场景轨迹、评测清单和断点不能复用。接管实验使用 `grail_train_loop`。无接管实验使用独立入口，两个实验各自保存配置、训练集、模型、日志和断点。
 
 | 入口 | 每物体示范回合数 | 初训后的训练方式 | 默认实验目录 |
 | --- | ---: | --- | --- |
-| `grail_train_loop` | 200 | 评分和规则接管，合并数据后续训 AWBC | `outputs/grail_10obj_100k_dec14/` |
-| `grail_train_loop_no_recovery` | 300 | 使用固定示范集持续训练 BC | `outputs/grail_10obj_100k_dec14_no_recovery/` |
+| `grail_train_loop` | 200 | 评分和规则接管，合并数据后续训 AWBC | `outputs/grail_lab100_10obj_100k/` |
+| `grail_train_loop_no_recovery` | 300 | 使用固定示范集持续训练 BC | `outputs/grail_lab100_10obj_100k_no_recovery/` |
 
-在同一台机器上准备好[仿真环境](../getting_started/grail_environment.md)和下文的 `gr00t-n17` 训练环境，确保两者都能访问实验目录。更新服务器时同时同步本仓库的 `gear_sonic/scripts` 和 `gear_sonic/utils/grail`。训练侧需要支持继承归一化统计的 Isaac-GR00T 版本。接管流程还需要支持 AWBC。
+在同一台机器上准备好[仿真环境](../getting_started/grail_environment.md)和下文的 `gr00t-n17` 训练环境，确保两者都能访问实验目录。更新服务器时同时同步本仓库的 `gear_sonic/scripts`、`gear_sonic/utils/grail`、`gear_sonic/utils/mujoco_sim`、`gear_sonic/config/grail` 和 `gear_sonic/data/scene/100scene`。训练侧需要支持继承归一化统计的 Isaac-GR00T 版本。接管流程还需要支持 AWBC。
 
 ### 原有接管流程
 
@@ -22,7 +22,7 @@ python -m gear_sonic.scripts.grail_train_loop --init
 python -m gear_sonic.scripts.grail_train_loop --check
 ```
 
-`--dry-run` 只读检查资产并列出训练目标。`--init` 在 `outputs/grail_10obj_100k_dec14/` 创建 `config.yaml`。首次运行前可以修改 `train_python`、`gr00t_repo`、`base_model` 和资源配置。`--check` 校验两个环境、显存容量和磁盘余量。
+`--dry-run` 只读检查资产并列出训练目标。`--init` 在 `outputs/grail_lab100_10obj_100k/` 创建 `config.yaml`。首次运行前可以修改 `train_python`、`gr00t_repo`、`base_model` 和资源配置。`--check` 校验两个环境、显存容量和磁盘余量。
 
 启动和中断后续跑使用同一条命令。
 
@@ -34,7 +34,7 @@ python -m gear_sonic.scripts.grail_train_loop
 
 ```bash
 python -m gear_sonic.scripts.grail_train_loop \
-    --root /home/GR00T-WholeBodyControl/outputs/grail_10obj_100k_rec_dec16
+    --root /home/GR00T-WholeBodyControl/outputs/grail_lab100_10obj_100k
 ```
 
 ### 无接管流程
@@ -44,7 +44,7 @@ conda activate gr00t-sim
 python -m gear_sonic.scripts.grail_train_loop_no_recovery --dry-run
 python -m gear_sonic.scripts.grail_train_loop_no_recovery --init
 python -m gear_sonic.scripts.grail_train_loop_no_recovery --check
-python -m gear_sonic.scripts.grail_train_loop_no_recovery --root /home/GR00T-WholeBodyControl/outputs/grail_10obj_100k_norec_dec16
+python -m gear_sonic.scripts.grail_train_loop_no_recovery
 ```
 
 最后一条命令用于启动或续跑。该入口全程只使用 `datasets/demo/`。成功和失败轨迹都参与逐帧 TD Advantage 评分，仅用于评测。每轮 JSON 记录整体和分物体成功率、逐帧均值 `mean_td_advantage`。评测轨迹和评分文件在统计后自动清理。
@@ -53,7 +53,7 @@ python -m gear_sonic.scripts.grail_train_loop_no_recovery --root /home/GR00T-Who
 
 入口决定 `enable_recovery` 的值。若实验目录与入口不匹配，程序会退出并保留原文件。
 
-所有命令都可以用 `--root PATH` 指定实验目录。首次运行也可通过 `--config FILE` 提供部分 YAML 配置。运行后配置与输入资产固定，改参数请另选实验目录。单卡默认预算 45 GiB，同步推理从 6 路起、渲染从 14 路起。仅在允许使用临时显存的预约环境中保留默认的 30 GiB GRAIL 临时分配，设置 `grail_reserve_gib: 0` 可关闭。训练固定梯度累积 1，默认 batch 为 104。
+所有命令都可以用 `--root PATH` 指定实验目录。首次运行也可通过 `--config FILE` 提供部分 YAML 配置。运行后配置与输入资产固定，改参数请另选实验目录。单卡默认预算 45 GiB，同步推理和渲染均从 2 路起，随后按显存和吞吐调整。仅在允许使用临时显存的预约环境中保留默认的 30 GiB GRAIL 临时分配，设置 `grail_reserve_gib: 0` 可关闭。训练固定梯度累积 1，默认 batch 为 104。
 
 程序优先使用实验目录的 `distance_selection.json` 快照，其次检查 `gear_sonic/data/grail/10obj/` 及其 `distance_selection/` 子目录。无有效阈值时，每物体用 GRAIL 标定 20 回合，取成功且抓取区间有效的轨迹中距离最短的 30%（向上取整），以其中最大值为该物体阈值。随后按各入口的示范回合数独立采集，仅保留成功且抓取期间右手拇指根关节到物体原点的平均距离严格小于阈值的轨迹。将筛选结果渲染为 50 fps 第一人称视频，导出到 LeRobot v2.1 数据集 `datasets/demo/`。
 
@@ -83,18 +83,18 @@ python -m gear_sonic.scripts.grail_train_loop_no_recovery --root /home/GR00T-Who
 
 ```bash
 conda activate gr00t-sim
-DEMO_TRACES=outputs/throw_trash_into_bin_10obj_no-3dgs
-DEMO_RENDERS=outputs/throw_trash_into_bin_10obj_render_no-3dgs
-DEMO_DATASET=outputs/throw_trash_into_bin_10obj_dataset_no-3dgs
+DEMO_TRACES=outputs/lab100_10obj_traces
+DEMO_RENDERS=outputs/lab100_10obj_render
+DEMO_DATASET=outputs/lab100_10obj_dataset
 
 python -m gear_sonic.scripts.grail_offline collect \
   --object-asset-dir gear_sonic/data/grail/10obj --object-format usd \
-  --task-name throw_trash_into_bin --episodes-per-object 70 \
+  --task-name lab_carry --episodes-per-object 70 \
   --output "$DEMO_TRACES" --num-envs 32 --cpu-workers 32
 ```
 
 - `--object-asset-dir` 指定资产目录，`--object-format` 选择按 `usd` 或 `obj` 枚举物体。
-- `--task-name` 指定释放目标和任务提示词。
+- `--task-name lab_carry` 按回合抽取场景。种子从 `--seed`（默认 42）起逐回合递增。可用 `--task` 自定义包含 `{object}`、`{turn}`、`{target}` 的英文模板。
 - `--num-envs` 和 `--cpu-workers` 分别设置并行环境数和 CPU 工作进程数。
 
 采集时自动标注成功与失败，已有未标注轨迹可按最小目标距离小于 0.2 米的成功条件补标。
@@ -110,8 +110,14 @@ python -m gear_sonic.scripts.grail_offline render \
   --traces "$DEMO_TRACES" --output "$DEMO_RENDERS" --render-envs 2 --no-3dgs --resume
 ```
 
-- `--no-3dgs` 使用带红色方块的网格场景，省略时使用红桶扫描场景。
-- `--render-envs` 指定并行渲染环境数，`--resume` 继续未完成的任务。
+- `--no-3dgs` 和默认模式均加载完整实验室。渲染按每条轨迹的 `reset.layout` 恢复同一布局，`--resume` 校验源轨迹、布局和资源指纹。
+- `--render-envs` 指定并行渲染环境数，每个进程常驻一份完整场景。可执行以下命令逐帧核验布局、时间戳和视频帧数。
+
+```bash
+python -m gear_sonic.scripts.validate_grail_render \
+  --traces "$DEMO_TRACES" --renders "$DEMO_RENDERS" --report "$DEMO_RENDERS/validation.json"
+```
+
 - 在共享 Linux 主机上，可设置 `GRAIL_RENDER_CPUS_PER_WORKER=2`，给每个离线渲染进程分配两个互不重叠的逻辑 CPU，并将 Isaac 线程池上限设为 2（已有更低的 `GRAIL_ISAAC_CPU_THREADS` 时保留该值）。14 个进程需要父进程可用的逻辑 CPU 至少有 28 个。默认不绑定 CPU。
 - 训练循环可设置 `GRAIL_RENDER_WORKERS=13` 覆盖本次渲染进程数（范围为 1 到 `render_max`），优先于 `GRAIL_FIXED_RENDER_ENVS=1`，无需更改实验配置。设置 `GRAIL_RENDER_STAGGER_SECONDS=15` 可让相邻的 Isaac 进程间隔至少 15 秒启动，默认同时启动。
 - `GRAIL_GPU_TARGET_GIB=43` 可收紧训练循环的整卡显存预算。首次采样超限时先释放已有临时分配，若仍超限则停止当前子任务。指定固定并发的渲染任务会减少一个进程并断点重试。采样有延迟，无法保证瞬时显存峰值，请为其他进程和加载峰值预留余量。
@@ -131,10 +137,10 @@ python -m gear_sonic.scripts.grail_offline export \
 采集时统计成功轨迹中右手拇指根关节到物体原点的平均距离。
 
 ```bash
-RUN=outputs/throw_trash_into_bin_10obj_grasp
+RUN=outputs/lab100_10obj_grasp
 python -m gear_sonic.scripts.grail_offline collect \
   --object-asset-dir gear_sonic/data/grail/10obj --object-format usd \
-  --task-name throw_trash_into_bin --episodes-per-object 20 \
+  --task-name lab_carry --episodes-per-object 20 \
   --output "$RUN" --num-envs 12 --cpu-workers 12 --grasp-stats 30
 ```
 
@@ -177,10 +183,10 @@ DATALOADER_NUM_WORKERS=2 MAX_STEPS=305583 SAVE_STEPS=5000 \
 EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
 bash examples/finetune.sh \
   --base-model-path /home/Isaac-GR00T/models/GR00T-N1.7-3B \
-  --dataset-path /home/GR00T-WholeBodyControl/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs \
+  --dataset-path /home/GR00T-WholeBodyControl/outputs/lab100_10obj_dataset \
   --embodiment-tag UNITREE_G1_SONIC \
   --shortest-image-edge 320 --crop-fraction 1.0 \
-  --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs \
+  --output-dir /home/Isaac-GR00T/outputs/lab100_10obj_dataset \
   -- --gradient-accumulation-steps 1 --random-rotation-angle 0
 ```
 
@@ -197,7 +203,7 @@ bash examples/finetune.sh \
 
 ```bash
 conda activate gr00t-sim
-RUN_DIR=outputs/gr00t_10obj_recovery_checkpoint80000_seed20261204/sync
+RUN_DIR=outputs/lab100_10obj_eval/checkpoint-80000/sync
 
 python -m gear_sonic.scripts.grail_offline recovery \
   --run-dir "$RUN_DIR" --num-envs 4 --cpu-workers 4 --resume
@@ -216,14 +222,14 @@ python -m gear_sonic.scripts.grail_offline recovery \
 
 ### 重渲染、重评分与导出
 
-重渲染规则接管轨迹，原采集使用 `--no-3dgs` 时在命令末尾加上同一参数。
+评分和规则接管均继承原轨迹的场景、释放点和转向。重渲染时使用采集时的场景资源。
 
 ```bash
 RECOVERY_TRACES="$RUN_DIR/traces_recovery_rules"
 
 python -m gear_sonic.scripts.grail_offline render \
   --traces "$RECOVERY_TRACES" \
-  --output "${RECOVERY_TRACES}_render" --render-envs 6 --resume
+  --output "${RECOVERY_TRACES}_render" --render-envs 2 --resume
 ```
 
 评分接管时将 `RECOVERY_TRACES` 改为 `"$RUN_DIR/traces_recovery"`。
@@ -242,7 +248,7 @@ python -m gear_sonic.scripts.score_grail_rollouts \
 python -m gear_sonic.scripts.grail_offline export \
   --traces "$RECOVERY_TRACES" --renders "${RECOVERY_TRACES}_render" \
   --value-scores "${RECOVERY_TRACES}_scores" \
-  --output outputs/gr00t_dataset_rule_recovery_td_advantage --labels recovery-success
+  --output outputs/lab100_dataset_rule_recovery_td_advantage --labels recovery-success
 ```
 
 ### 混合原始示范与接管数据
@@ -250,9 +256,9 @@ python -m gear_sonic.scripts.grail_offline export \
 合并两个 LeRobot v2.1 数据集，保留接管评分并将示范的 `td_advantage` 设为零。
 
 ```bash
-DEMO_DATASET=/home/GR00T-WholeBodyControl/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs
-RECOVERY_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_rule_recovery_td_advantage
-MIXED_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_mix_rule_recovery_td_advantage
+DEMO_DATASET=/home/GR00T-WholeBodyControl/outputs/lab100_10obj_dataset
+RECOVERY_DATASET=/home/GR00T-WholeBodyControl/outputs/lab100_dataset_rule_recovery_td_advantage
+MIXED_DATASET=/home/GR00T-WholeBodyControl/outputs/lab100_dataset_mix_rule_recovery_td_advantage
 
 python -m gear_sonic.scripts.grail_offline merge \
   --demo-dataset "$DEMO_DATASET" --recovery-dataset "$RECOVERY_DATASET" \
@@ -264,8 +270,8 @@ python -m gear_sonic.scripts.grail_offline merge \
 完成[训练环境设置](#gr00t-training-env)后，从 `FULLPASS_DIR` 中步数最大的 checkpoint 开始加权微调。
 
 ```bash
-MIXED_DATASET=/home/GR00T-WholeBodyControl/outputs/gr00t_dataset_mix_rule_recovery_td_advantage
-FULLPASS_DIR=/home/Isaac-GR00T/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs—success-ckpt
+MIXED_DATASET=/home/GR00T-WholeBodyControl/outputs/lab100_dataset_mix_rule_recovery_td_advantage
+FULLPASS_DIR=/home/Isaac-GR00T/outputs/lab100_10obj_dataset
 BASE_CHECKPOINT=$(find "$FULLPASS_DIR" -maxdepth 1 -regextype posix-extended \
   -type d -regex '.*/checkpoint-[0-9]+' | sort -V | tail -n 1)
 printf '起始模型 %s\n' "${BASE_CHECKPOINT:-未找到 checkpoint}"
@@ -278,7 +284,7 @@ bash examples/finetune.sh \
   --base-model-path "$BASE_CHECKPOINT" --dataset-path "$MIXED_DATASET" \
   --embodiment-tag UNITREE_G1_SONIC \
   --shortest-image-edge 320 --crop-fraction 1.0 \
-  --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs_mix_rule_recovery_td_advantage_success-ckpt \
+  --output-dir /home/Isaac-GR00T/outputs/lab100_10obj_recovery_weighted \
   -- --gradient-accumulation-steps 1 --random-rotation-angle 0 --advantage-weighted-sft \
   --inherit-checkpoint-normalization --constant-learning-rate 4e-5
 ```

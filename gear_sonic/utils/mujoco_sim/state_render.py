@@ -71,13 +71,13 @@ class StateRenderProcess:
             self.stop()
             raise
 
-    def publish(self, data):
+    def publish(self, data, *, layout=None):
         if self._failed or self._closed:
             return
         self.sequence += 1
         packet = msgpack.packb(dict(
             sequence=self.sequence, sim_time=float(data.time), timestamp=time.time(),
-            object_key=self.object_key,
+            object_key=self.object_key, layout=layout,
             qpos=np.asarray(data.qpos, dtype="<f8").tobytes(),
             mocap_pos=np.asarray(data.mocap_pos, dtype="<f8").tobytes(),
             mocap_quat=np.asarray(data.mocap_quat, dtype="<f8").tobytes(),

@@ -156,6 +156,8 @@ def _export_episodes(traces, renders, output, selected, scores=None, *, training
         n = meta["transitions"]
         rendered = renders / path.parent.name
         info = json.loads((rendered / "render.json").read_text())
+        if info["layout"] != meta["reset"]["layout"]:
+            raise ValueError(f"Video layout does not match trajectory: {path}")
         with np.load(rendered / "frames.npz", allow_pickle=False) as frames:
             if not np.array_equal(frames["frame_index"], np.arange(n)) or not np.array_equal(
                 frames["timestamp"], trace["sim_time"][:n]
@@ -199,7 +201,7 @@ def _export_episodes(traces, renders, output, selected, scores=None, *, training
                 advantage_debug / f"episode_{episode_index:06d}.png",
                 columns["td_advantage"], episode_index, meta["episode_index"],
             )
-        entry = dict(episode_index=episode_index,
+        entry = dict(episode_index=episode_index, layout=meta["reset"]["layout"],
                      source_episode_index=meta["episode_index"], label=meta["label"],
                      source=str(path.resolve()))
         if "object_key" in meta:

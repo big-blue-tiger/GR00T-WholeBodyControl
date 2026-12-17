@@ -16,7 +16,7 @@ import numpy as np
 from .assets import collection_objects
 from .offline_data import episodes, load_episode, recovery_step
 from .render_pipeline import atomic_json
-from .rollout_manifest import read_json
+from .rollout_manifest import check_case, read_json
 
 
 def thresholds(table, objects, percent):
@@ -72,8 +72,7 @@ def inventory(root, keys, count, cases=None):
             raise ValueError(f"invalid episode: {path}")
         if cases is not None:
             case = cases[i]
-            if any(meta[k] != case[k] for k in ("object_key", "seed", "episode_index")):
-                raise ValueError(f"manifest changed at {path}")
+            check_case(case, meta, path)
         rows[i] = meta
     if (set(rows) != set(range(count * len(keys)))
             or Counter(m["object_key"] for m in rows.values()) != {k: count for k in keys}):
@@ -82,7 +81,8 @@ def inventory(root, keys, count, cases=None):
 
 
 def placements(rows):
-    return [dict(object_key=m["object_key"], seed=m["seed"], object_initial=m["reset"]["object_initial"])
+    return [dict(object_key=m["object_key"], seed=m["seed"], layout=m["reset"]["layout"],
+                 object_initial=m["reset"]["object_initial"])
             for m in rows.values()]
 
 

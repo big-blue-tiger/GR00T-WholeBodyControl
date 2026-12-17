@@ -376,8 +376,6 @@ def recover_episodes(args, traces, output, workspace, candidates, rows):
                 directory = path.parent.relative_to(traces)
                 scene.update(rebase(scene, ("initial_pose", "checkpoint", "decoder", "scene_config"), directory))
                 scene["manifest"].update(rebase(scene["manifest"], ("source",), directory))
-                background = scene["config"].get("isaac_scene", {})
-                background.update(rebase(background, ("asset_path",), directory))
                 update_episode_metadata(workspace / path.relative_to(traces), scene)
 
     for name, metadata in originals.items():

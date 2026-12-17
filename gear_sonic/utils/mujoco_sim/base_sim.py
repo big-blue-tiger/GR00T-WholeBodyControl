@@ -681,7 +681,9 @@ class BaseSimulator:
                     self.sim_env.update_reward()
 
                 if self.sim_env.image_publish_process is not None:
-                    self.sim_env.image_publish_process.publish(self.sim_env.mj_data)
+                    self.sim_env.image_publish_process.publish(
+                        self.sim_env.mj_data, layout=getattr(getattr(self.sim_env, "grail", None), "layout", None)
+                    )
                 elif (
                     self.sim_env.offscreen
                     and not self.sim_env.isolated_rendering

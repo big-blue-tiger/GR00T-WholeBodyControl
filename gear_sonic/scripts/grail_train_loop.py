@@ -28,10 +28,12 @@ from gear_sonic.scripts.grail_offline import DECODER_EXECUTABLE, parser as offli
 from gear_sonic.utils.grail import loop_data as data
 from gear_sonic.utils.grail.assets import collection_objects
 from gear_sonic.utils.grail.checkpoints import DEFAULT_CHECKPOINT
+from gear_sonic.utils.grail.lab_scene import catalog, scene_digest
 from gear_sonic.utils.grail.loop_runtime import LOG, ROOT, MemoryLimit, Runtime, memory_mib
 from gear_sonic.utils.grail.offline_data import score_rows
 from gear_sonic.utils.grail.offline_merge import merge_datasets
 from gear_sonic.utils.grail.offline_render import digest_file
+from gear_sonic.utils.grail.offline_task import DEFAULT_TASK_NAME, OFFLINE_TASKS
 from gear_sonic.utils.grail.render_pipeline import atomic_json
 from gear_sonic.utils.grail.rollout_manifest import (
     build_manifest, checkpoint_identity, json_digest, load_manifest, publish_manifest, read_json,
@@ -42,7 +44,7 @@ DATA = "gear_sonic.utils.grail.loop_data"
 ROLLOUT = "gear_sonic.scripts.run_gr00t_rollout"
 SCORER = "gear_sonic.scripts.score_grail_rollouts"
 TRAINER = "gear_sonic.utils.grail.loop_trainer"
-DEFAULT_ROOT = ROOT / "outputs/grail_10obj_100k_dec14"
+DEFAULT_ROOT = ROOT / "outputs/grail_lab100_10obj_100k"
 GIB = 1024 ** 3
 
 
@@ -73,7 +75,7 @@ def defaults():
     if not conda.is_file():
         conda = Path("/opt/conda/envs/gr00t-n17/bin/python")
     return dict(
-        assets=str(ROOT / "gear_sonic/data/grail/10obj"), objects=10, task="throw_trash_into_bin",
+        assets=str(ROOT / "gear_sonic/data/grail/10obj"), objects=10, task=DEFAULT_TASK_NAME,
         gr00t_repo=str(repo), train_python=str(conda), base_model=str(repo / "models/GR00T-N1.7-3B"),
         grail_checkpoint=str(DEFAULT_CHECKPOINT), seed=20261214, duration=25, no_3dgs=True,
         enable_recovery=True, calibration_episodes=20, top_percent=30, demo_episodes=200, eval_episodes=100,
@@ -81,7 +83,7 @@ def defaults():
         batch_size=104, loader_workers=2, warmup_steps=2500, warmup_start_lr=1e-6,
         bc_lr=1e-4, awbc_lr=4e-5, decay_start_steps=60000, min_lr=1e-5,
         gpu=0, gpu_target_gib=45, grail_reserve_gib=30, grail_envs=32, cpu_workers=32,
-        score_workers=24, eval_envs=6, eval_max=11, render_envs=14, render_max=15,
+        score_workers=24, eval_envs=2, eval_max=11, render_envs=2, render_max=15,
         port=5550, compile_policy=True, min_free_gib=20,
     )
 
@@ -110,7 +112,7 @@ def configuration(path, base=None):
     if (cfg["initial_steps"] > cfg["total_steps"] or cfg["top_percent"] > 100
             or cfg["grail_reserve_gib"] >= cfg["gpu_target_gib"] or cfg["port"] > 65535
             or cfg["eval_envs"] > cfg["eval_max"] or cfg["render_envs"] > cfg["render_max"]
-            or cfg["duration"] * 50 < 40 or cfg["task"] != "throw_trash_into_bin"):
+            or cfg["duration"] * 50 < 40 or cfg["task"] not in OFFLINE_TASKS):
         raise ValueError("inconsistent step, sampling, task or resource settings")
     if cfg["seed"] + cfg["objects"] * (cfg["calibration_episodes"] + cfg["demo_episodes"]) >= 2**32:
         raise ValueError("collection seeds must fit in uint32")
@@ -168,6 +170,7 @@ def summary(metrics, *, recovery=True):
 class Pipeline:
     def __init__(self, root, cfg):
         self.root, self.cfg = root, cfg
+        self.lab_digest = scene_digest()
         self.assets = Path(cfg["assets"])
         self.keys = collection_objects(self.assets, None, None)
         if len(self.keys) != cfg["objects"]:
@@ -260,7 +263,7 @@ class Pipeline:
         for k in self.keys:
             paths.extend([self.assets / "object_obj" / k / "latest.json",
                           self.assets / "object_usd" / f"{k}.usd", self.assets / "bps" / f"{k}.npy"])
-        identity = json_digest([self.cfg, self.keys, [digest_file(p) for p in paths]])
+        identity = json_digest([self.cfg, self.keys, self.lab_digest, [digest_file(p) for p in paths]])
         if self.state_path.exists():
             self.state = read_json(self.state_path)
             if self.state["identity"] != identity:
@@ -744,7 +747,7 @@ def main(*, default_root=DEFAULT_ROOT, base=None, description=__doc__):
         targets = [cfg["initial_steps"]]
         while targets[-1] < cfg["total_steps"]:
             targets.append(training_target(targets[-1], cfg))
-        print(yaml.safe_dump(dict(root=str(root), **cfg, checkpoints=targets,
+        print(yaml.safe_dump(dict(root=str(root), **cfg, lab_layouts=len(catalog()), checkpoints=targets,
                                  evaluation_episodes=len(targets) * cfg["objects"] * cfg["eval_episodes"]),
                              sort_keys=False))
         return

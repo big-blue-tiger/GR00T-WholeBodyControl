@@ -166,38 +166,39 @@ def plan_carry_task(object_position, object_quaternion, initial_yaw, final_yaw,
     )
 
 
+def shortest_turn(forward, delta, side=None):
+    """Signed angle to the release point, optionally constrained to the chosen half-circle."""
+    x, y = forward
+    dx, dy = delta
+    cross, dot = x * dy - y * dx, x * dx + y * dy
+    if side is not None and (side == 0 or side * cross <= 0):
+        # A target across the rear boundary is closest to the half-turn.
+        # Across the front boundary, zero is the closest permitted heading.
+        return float(np.copysign(np.pi, side)) if dot < 0 and side else 0.
+    if abs(cross) < 1e-12:
+        return float(np.pi) if dot < 0 else 0.
+    return float(np.arctan2(cross, dot))
+
+
+def carry_from_pose(carry_pos, quat, base_xy, forward, release, config, side=None):
+    final_pos = np.asarray(release, dtype=float)
+    angle = shortest_turn(forward, final_pos[:2] - base_xy, side)
+    yaw = np.arctan2(forward[1], forward[0])
+    # Reach and arc compensation affect only the base goal and walk duration.
+    goal = final_pos[:2] - rotation_2d(yaw + angle) @ FINAL_OFFSET
+    arc, nturn, _, _ = _root_path(yaw, angle, 0., config)
+    length = float(np.linalg.norm(goal - base_xy - arc[nturn]))
+    _, _, walk_end, hold_end = _root_path(yaw, angle, length, config)
+    return _carry_plan(np.asarray(carry_pos), np.asarray(quat), final_pos, goal, angle, length,
+                       nturn, walk_end, hold_end)
+
+
 def plan_carry_to_position(object_position, object_quaternion, initial_yaw, release_position,
                            lift, config):
-    """Plan an arc and straight walk to a fixed world-frame release position."""
-    carry_pos = np.asarray(object_position, dtype=float) + [0, 0, lift]
-    quat = np.asarray(object_quaternion, dtype=float)
-    quat = quat / np.linalg.norm(quat)
-    final_pos = np.asarray(release_position, dtype=float)
-    start_xy = carry_pos[:2] - rotation_2d(initial_yaw) @ CARRY_OFFSET
-    displacement = final_pos[:2] - start_xy
-    bearing = np.arctan2(displacement[1], displacement[0]) - initial_yaw
-    angle = float(np.arctan2(np.sin(bearing), np.cos(bearing)))
-    # Fit the heading after subtracting the turn's displacement and the
-    # lateral offset of the held object at release. Stay on the initial turn side.
-    for _ in range(8):
-        arc, nturn, _, _ = _root_path(initial_yaw, angle, 1.0, config)
-        delta = displacement - arc[nturn]
-        distance = np.linalg.norm(delta)
-        if distance <= abs(FINAL_OFFSET[1]):
-            raise ValueError("Release position is too close to the pickup for carry planning")
-        error = np.arctan2(delta[1], delta[0]) - initial_yaw - angle
-        error -= np.arcsin(FINAL_OFFSET[1] / distance)
-        angle += float(np.arctan2(np.sin(error), np.cos(error)))
-    arc, nturn, _, _ = _root_path(initial_yaw, angle, 1.0, config)
-    end_rotation = rotation_2d(initial_yaw + angle)
-    base_goal_xy = final_pos[:2] - end_rotation @ FINAL_OFFSET
-    length = float((base_goal_xy - start_xy - arc[nturn]) @ end_rotation[:, 0])
-    if length <= 0:
-        raise ValueError("Planned straight length must be positive")
-    _, nturn, walk_end, hold_end = _root_path(initial_yaw, angle, length, config)
-    return _carry_plan(
-        carry_pos, quat, final_pos, base_goal_xy, angle, length, nturn, walk_end, hold_end,
-    )
+    """Estimate from the pickup point facing into the tabletop."""
+    pos = np.asarray(object_position)
+    return carry_from_pose(pos + [0, 0, lift], object_quaternion, pos[:2],
+                           rotation_2d(initial_yaw)[:, 0], release_position, config)
 
 
 def sample_carry_plan(object_position, object_quaternion, initial_yaw, outward_normal,
