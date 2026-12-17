@@ -7,6 +7,8 @@ import signal
 import sys
 import time
 
+from gear_sonic.utils.mujoco_sim import gemini336l
+
 
 def create_camera_app():
     """Bootstrap only the pinned Isaac 5.0 camera experience, before native imports."""
@@ -29,7 +31,7 @@ def create_camera_app():
 
     # Settings adapted from SIMPLE's split renderer (MIT, SIMPLE Authors 2025-2026).
     return CameraSimulationApp({
-        "headless": True, "width": 640, "height": 480,
+        "headless": True, "width": gemini336l.WIDTH, "height": gemini336l.HEIGHT,
         "renderer": "RaytracedLighting", "multi_gpu": False,
         # NVIDIA's default fast exit avoids Kit 107's Python UI destructor crash.
         "fast_shutdown": True,
@@ -196,13 +198,13 @@ def run(options):
                 for name, renderer in renderers.items():
                     config = options["camera_configs"][name]
                     renderer.update_scene(data, camera=config.get("mjcf_name", name))
-                    camera_images[name] = renderer.render()
+                    camera_images[name] = gemini336l.project_mujoco(model, config, renderer.render())
                 publish("mujoco", camera_images, packet["timestamp"])
             if isaac is not None and not options["headless"]:
                 import cv2
                 if not preview_created:
                     cv2.namedWindow(preview_title, cv2.WINDOW_NORMAL)
-                    cv2.resizeWindow(preview_title, 640, 480)
+                    cv2.resizeWindow(preview_title, *gemini336l.SIZE)
                     preview_created = True
                 cv2.imshow(preview_title, np.ascontiguousarray(isaac_image[..., ::-1]))
             frames += 1

@@ -56,4 +56,13 @@ rsync -avhP --no-owner --no-group -e 'ssh -p 9980' \
   --exclude='/gear_sonic/data/grail/1600obj/' \
   /home/tide/robot/GR00T-WholeBodyControl/ \
   yuguanchao@zz.irmv.top:/home/yuguanchao/data0/GR00T-WholeBodyControl/
+
+rsync -avhP --no-owner --no-group -e 'ssh -p 9989' \
+  --include='/gear_sonic_deploy/policy/***' \
+  --exclude={'/.git/','/.agents/','/.codex/','/.aws/','/.venv*/','.env','/outputs/'} \
+  --exclude={'__pycache__/','*.py[cod]','.cache/','.pytest_cache/','.mypy_cache/','.ruff_cache/','*.log'} \
+  --exclude={'/gear_sonic_deploy/target/','/gear_sonic_deploy/build*/'} \
+  --exclude='/gear_sonic/data/grail/1600obj/' \
+  /home/tide/robot/GR00T-WholeBodyControl/ \
+  cuixinru@202.120.37.249:/home/cuixinru/data0/GR00T-WholeBodyControl/
 ```

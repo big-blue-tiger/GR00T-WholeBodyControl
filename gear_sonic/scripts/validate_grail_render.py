@@ -19,6 +19,7 @@ def validate(traces, renders):
 
     from gear_sonic.utils.grail.offline_data import episodes, load_episode
     from gear_sonic.utils.grail.offline_render import digest_file, source_fingerprint
+    from gear_sonic.utils.mujoco_sim import gemini336l
 
     started = time.perf_counter()
     results = []
@@ -45,12 +46,12 @@ def validate(traces, renders):
         with av.open(str(destination / "ego_view.mp4")) as container:
             stream = container.streams.video[0]
             stream.codec_context.thread_count = 2
-            if stream.average_rate != 50 or stream.width != 640 or stream.height != 480:
+            if stream.average_rate != 50 or (stream.width, stream.height) != gemini336l.SIZE:
                 raise ValueError(f"incorrect video format: {path}")
             for index, frame in enumerate(container.decode(stream)):
                 if frame.pts is None or frame.pts * frame.time_base != Fraction(index, 50):
                     raise ValueError(f"incorrect presentation timestamp: {path}, {index}")
-                if (frame.height, frame.width) != (480, 640):
+                if (frame.width, frame.height) != gemini336l.SIZE:
                     raise ValueError(f"incorrect image shape: {path}, {index}")
                 count += 1
         if count != n:

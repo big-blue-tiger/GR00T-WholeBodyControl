@@ -14,9 +14,10 @@ from __future__ import annotations
 from typing import Literal
 
 from gear_sonic.data.robot_model import RobotModel
+from gear_sonic.utils.mujoco_sim import gemini336l
 
-EGO_VIEW_HEIGHT: int = 480
-EGO_VIEW_WIDTH: int = 640
+EGO_VIEW_HEIGHT: int = gemini336l.HEIGHT
+EGO_VIEW_WIDTH: int = gemini336l.WIDTH
 WRIST_VIEW_HEIGHT: int = 480
 WRIST_VIEW_WIDTH: int = 640
 FPS: int = 50

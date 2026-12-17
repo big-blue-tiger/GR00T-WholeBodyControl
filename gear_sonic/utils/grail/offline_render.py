@@ -10,9 +10,11 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
+from gear_sonic.utils.mujoco_sim import gemini336l
+
 VISUAL_CONFIG = dict(
-    width=640,
-    height=480,
+    width=gemini336l.WIDTH,
+    height=gemini336l.HEIGHT,
     fps=50,
     renderer="RaytracedLighting",
     rt_subframes=1,
@@ -274,16 +276,11 @@ def render_identity(paths, requested, encode_workers, gpu, *, no_3dgs=False):
 
     from gear_sonic.utils.mujoco_sim.isaac_background import occlusion_proxy_path, uses_layered_rendering
 
-    from .render_pipeline import ROBOT_MJCF
-
     scene_paths = sorted({
         (path.parent / json.loads(path.read_text())["scene"]).resolve() for path in paths
     })
     scene_root = scene_paths[0].parent
-    assets = {
-        Path(__file__).parents[2] / "data/robots/g1/g1_43dof_s3.usda",
-        ROBOT_MJCF,
-    }
+    assets = {Path(__file__).parents[2] / "data/robots/g1/g1_43dof_s3.usda"}
     for scene_path in scene_paths:
         source, dependencies, background = scene_assets(scene_path, no_3dgs=no_3dgs)
         assets.update(path.resolve() for path in [source, *dependencies])
@@ -297,6 +294,7 @@ def render_identity(paths, requested, encode_workers, gpu, *, no_3dgs=False):
         Path(__file__), Path(__file__).with_name("render_pipeline.py"),
         *(visual_dir / name for name in (
             "isaac_visual.py", "isaac_background.py", "scene_visual.py", "render_worker.py", "isaac_renderer.kit",
+            "gemini336l.py",
         )),
     ]
     return dict(
@@ -513,7 +511,7 @@ def run_jobs(job):
         source, _, background = scene_assets(scene_path, no_3dgs=job["render_config"].get("no_3dgs", False))
         model = load_replay_model(model_path)
         visual = IsaacVisual(
-            app, model, textures.name, background, source, model_path=model_path, model_loader=load_replay_model,
+            app, model, textures.name, background, source, model_path=model_path,
         )
         job["startup_s"] = booted - boot_started
         job["scene_load_s"] = time.perf_counter() - booted

@@ -283,3 +283,4 @@ bash examples/finetune.sh \
 - `--inherit-checkpoint-normalization` 沿用起始模型的归一化配置和统计量。
 - `--constant-learning-rate` 固定学习率。
 - `--output-dir` 可用作[阶段 5 异步推理](gr00t_simulation.md#gr00t-async-inference)的 `MODEL_DIR`。
+

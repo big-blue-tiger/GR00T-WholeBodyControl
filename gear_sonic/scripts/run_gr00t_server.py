@@ -8,6 +8,7 @@ import sys
 import numpy as np
 
 from gear_sonic.utils.grail.rollout_manifest import checkpoint_identity
+from gear_sonic.utils.mujoco_sim.gemini336l import RGB_SHAPE
 
 
 def main():
@@ -49,7 +50,7 @@ def main():
             policy.reset()
             active_episode = episode_id
         observation = dict(
-            video={"ego_view": np.frombuffer(rgb, dtype=np.uint8).reshape(1, 1, 480, 640, 3)},
+            video={"ego_view": np.frombuffer(rgb, dtype=np.uint8).reshape(1, 1, *RGB_SHAPE)},
             state={key: np.frombuffer(value, dtype="<f4")[None, None] for key, value in state.items()},
             language={"annotation.human.task_description": [[prompt]]},
         )
@@ -76,7 +77,7 @@ def main():
             "right_hand": bytes(7 * 4),
             "projected_gravity": np.array([0, 0, -1], dtype="<f4").tobytes(),
         }
-        rgb = bytes(480 * 640 * 3)
+        rgb = bytes(np.prod(RGB_SHAPE))
         for step, (object_key, turn) in enumerate((("plastic_bottle", 0), ("apple", 1))):
             prompt = describe_task(DEFAULT_TASK_TEMPLATE, object_key, turn)
             get_action_rgb(-1, step, rgb, state, prompt)

@@ -21,6 +21,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize
 
+from gear_sonic.utils.mujoco_sim import gemini336l
 from gear_sonic.utils.mujoco_sim.metric_utils import check_contact, check_height
 from gear_sonic.utils.mujoco_sim.sim_utils import get_subtree_body_names
 from gear_sonic.utils.mujoco_sim.unitree_sdk2py_bridge import ElasticBand, UnitreeSdk2Bridge
@@ -54,7 +55,7 @@ class DefaultEnv:
 
         if not camera_configs and enable_image_publish:
             self.camera_configs = {
-                "ego_view": {"height": 480, "width": 640, "mjcf_name": "head_camera"},
+                "ego_view": {"height": gemini336l.HEIGHT, "width": gemini336l.WIDTH, "mjcf_name": "head_camera"},
             }
 
         self.reward_lock = Lock()
@@ -524,7 +525,9 @@ class DefaultEnv:
                 renderer.update_scene(self.mj_data, camera=camera_config["mjcf_name"])
             else:
                 renderer.update_scene(self.mj_data, camera=camera_name)
-            render_caches[camera_name + "_image"] = renderer.render()
+            render_caches[camera_name + "_image"] = gemini336l.project_mujoco(
+                self.mj_model, camera_config, renderer.render()
+            )
 
         if self.image_publish_process is not None:
             self.image_publish_process.update_shared_memory(render_caches)

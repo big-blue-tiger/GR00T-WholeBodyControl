@@ -7,6 +7,8 @@ import msgpack
 import numpy as np
 import zmq
 
+from gear_sonic.utils.mujoco_sim import gemini336l
+
 from .render_pipeline import atomic_json, PixelStats
 
 
@@ -20,7 +22,8 @@ class EpisodeVideo:
         self.partial = directory / "ego_view.partial.mp4"
         self.container = av.open(str(self.partial), "w")
         self.stream = self.container.add_stream("libx264", rate=50)
-        self.stream.width, self.stream.height, self.stream.pix_fmt = 640, 480, "yuv420p"
+        self.stream.width, self.stream.height = gemini336l.SIZE
+        self.stream.pix_fmt = "yuv420p"
         self.stream.codec_context.time_base = Fraction(1, 50)
         self.stream.codec_context.thread_count = 2
         self.stream.options = {
@@ -58,7 +61,7 @@ class EpisodeVideo:
         self.partial.replace(self.directory / "ego_view.mp4")
         np.savez(self.directory / "frames.npz", frame_index=np.arange(count), timestamp=timestamps)
         atomic_json(self.directory / "render.json", dict(
-            frames=count, fps=50, width=640, height=480, video_stats=self.stats.result(),
+            frames=count, fps=50, width=gemini336l.WIDTH, height=gemini336l.HEIGHT, video_stats=self.stats.result(),
         ))
 
     def close(self):

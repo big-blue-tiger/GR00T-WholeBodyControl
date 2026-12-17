@@ -15,8 +15,9 @@ import traceback
 
 import numpy as np
 
-SHAPE = (480, 640, 3)
-ROBOT_MJCF = Path(__file__).resolve().parents[2] / "data/robot_model/model_data/g1/g1_29dof_with_hand.xml"
+from gear_sonic.utils.mujoco_sim import gemini336l
+
+SHAPE = gemini336l.RGB_SHAPE
 
 
 def atomic_json(path, value):
@@ -57,39 +58,10 @@ class PixelStats:
 
 
 @lru_cache(maxsize=1)
-def _reference_camera_model():
-    import xml.etree.ElementTree as ET
-
-    import mujoco
-
-    camera = ET.parse(ROBOT_MJCF).find(".//camera[@name='head_camera']")
-    return mujoco.MjModel.from_xml_string(
-        f"<mujoco><worldbody>{ET.tostring(camera, encoding='unicode')}</worldbody></mujoco>"
-    )
-
-
-@lru_cache(maxsize=1)
 def load_replay_model(path):
-    """Use the current RGB framing when replaying stock head cameras."""
     import mujoco
 
-    model = mujoco.MjModel.from_binary_path(str(path))
-    camera_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "head_camera")
-    if camera_id < 0:
-        return model
-    reference = _reference_camera_model()
-    if (not model.cam_sensorsize[camera_id].any()
-            and model.body(model.cam_bodyid[camera_id]).name == "torso_link"
-            and np.allclose(model.cam_pos[camera_id], [0.06, 0.0, 0.45], rtol=0, atol=1e-9)):
-        for field in ("cam_pos", "cam_quat", "cam_fovy", "cam_resolution", "cam_sensorsize", "cam_intrinsic"):
-            getattr(model, field)[camera_id] = getattr(reference, field)[0]
-    elif (np.allclose(model.cam_pos[camera_id], reference.cam_pos[0], rtol=0, atol=1e-9)
-          and np.array_equal(model.cam_resolution[camera_id], reference.cam_resolution[0])
-          and np.array_equal(model.cam_sensorsize[camera_id], reference.cam_sensorsize[0])
-          and np.allclose(model.cam_intrinsic[camera_id, 2:], reference.cam_intrinsic[0, 2:], rtol=0, atol=1e-9)):
-        model.cam_fovy[camera_id] = reference.cam_fovy[0]
-        model.cam_intrinsic[camera_id, :2] = reference.cam_intrinsic[0, :2]
-    return model
+    return mujoco.MjModel.from_binary_path(str(path))
 
 
 def prepare_episode(path):
@@ -146,7 +118,8 @@ def _encoder(messages, events, free, names):
                     (destination / "render.json").unlink(missing_ok=True)
                     container = av.open(str(destination / "ego_view.partial.mp4"), "w")
                     stream = container.add_stream("libx264", rate=50)
-                    stream.width, stream.height, stream.pix_fmt = 640, 480, "yuv420p"
+                    stream.width, stream.height = gemini336l.SIZE
+                    stream.pix_fmt = "yuv420p"
                     stream.options = {"crf": "18", "preset": "fast"}
                     # Avoid CPU oversubscription with four independent encoders.
                     stream.codec_context.thread_count = 2
@@ -204,8 +177,8 @@ def _encoder(messages, events, free, names):
                         **payload,
                         frames=n,
                         fps=50,
-                        width=640,
-                        height=480,
+                        width=gemini336l.WIDTH,
+                        height=gemini336l.HEIGHT,
                         video_stats=state["stats"].result(),
                         stats_s=state["stats_s"],
                         encode_s=state["encode_s"],

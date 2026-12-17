@@ -32,7 +32,7 @@ def occlusion_proxy_path(scene_config):
     return Path(__file__).resolve().parents[3] / scene_config["occlusion_proxy"]["asset_path"]
 
 
-def _render_background(connection, pixels, model_path, scene_config, shape, model_loader):
+def _render_background(connection, pixels, model_path, scene_config, shape):
     from .render_worker import create_camera_app
 
     sys.argv[:] = sys.argv[:1]
@@ -43,11 +43,7 @@ def _render_background(connection, pixels, model_path, scene_config, shape, mode
 
         from .isaac_visual import IsaacVisual
 
-        # Replay applies legacy camera calibration in both render processes.
-        model = (
-            mujoco.MjModel.from_binary_path(model_path)
-            if model_loader is None else model_loader(Path(model_path))
-        )
+        model = mujoco.MjModel.from_binary_path(model_path)
         visual = IsaacVisual(app, model, Path(model_path).parent, scene_config, background_only=True)
         if (*visual.puppet.capture_size[::-1], 3) != shape:
             raise ValueError("Isaac background and foreground resolutions differ")
@@ -75,7 +71,7 @@ def _render_background(connection, pixels, model_path, scene_config, shape, mode
 
 
 class BackgroundRenderer:
-    def __init__(self, model_path, scene_config, capture_size, *, model_loader=None):
+    def __init__(self, model_path, scene_config, capture_size):
         context = mp.get_context("spawn")
         shape = (*capture_size[::-1], 3)
         pixels = context.RawArray("B", int(np.prod(shape)))
@@ -83,7 +79,7 @@ class BackgroundRenderer:
         self.connection, child = context.Pipe()
         self.process = context.Process(
             target=_render_background,
-            args=(child, pixels, str(model_path), scene_config, shape, model_loader),
+            args=(child, pixels, str(model_path), scene_config, shape),
             name="Isaac NuRec background",
         )
         try:

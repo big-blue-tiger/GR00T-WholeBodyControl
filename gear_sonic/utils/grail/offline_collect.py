@@ -15,6 +15,8 @@ import msgpack
 import numpy as np
 import zmq
 
+from gear_sonic.utils.mujoco_sim import gemini336l
+
 from .assets import collection_objects as collection_objects
 from .offline_sim import simulation_worker
 from .offline_task import OFFLINE_TASKS, release_position_world
@@ -137,7 +139,7 @@ def prepare_scene(args, output, object_key, *, no_3dgs=False):
         for name, digest in manifest["dependencies"].items()
     }
     scene = dict(
-        config=config, manifest=manifest, fps=50, width=640, height=480,
+        config=config, manifest=manifest, fps=50, width=gemini336l.WIDTH, height=gemini336l.HEIGHT,
         initial_pose=os.path.relpath(args.initial_pose, output),
         checkpoint=os.path.relpath(args.checkpoint, output),
         decoder=os.path.relpath(args.decoder_model, output), task=task.prompt if task else args.task,

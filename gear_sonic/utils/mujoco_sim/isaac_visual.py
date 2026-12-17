@@ -12,12 +12,12 @@ import mujoco
 import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade
 
+from .gemini336l import SIZE as EGO_SIZE, native_rgb336, uses_projection
 from .isaac_background import BackgroundRenderer, uses_layered_rendering
 from .scene_visual import SceneVisual, add_gaussian_scene, add_occlusion_proxy, add_red_bin
 
 
 ROBOT_SUBTREE = "/g1_29dof_with_hand_rev_1_0"
-EGO_SIZE = (640, 480)
 
 
 def world_matrix(position, rotation):
@@ -66,6 +66,7 @@ class EgoCamera:
         self.capture_size = EGO_SIZE
         self.output_to_capture = None
         sensor = model.cam_sensorsize[self.camera_id]
+        self.use_336l = uses_projection(model, self.camera_id)
         if sensor.any():
             fx, fy, offset_x, offset_y = model.cam_intrinsic[self.camera_id]
             if centered_camera:
@@ -220,7 +221,7 @@ class VisualPuppet(EgoCamera):
 
 class IsaacVisual:
     def __init__(self, app, model, texture_dir, scene_config=None,
-                 object_asset_path=None, *, model_path=None, model_loader=None, background_only=False):
+                 object_asset_path=None, *, model_path=None, background_only=False):
         import omni.replicator.core as rep
         from omni.kit.viewport.utility import get_active_viewport_window
         import omni.timeline
@@ -301,9 +302,7 @@ class IsaacVisual:
         self.submit_s = self.capture_s = self.readback_s = 0.0
         if layered:
             try:
-                self.background = BackgroundRenderer(
-                    model_path, scene_config, self.puppet.capture_size, model_loader=model_loader,
-                )
+                self.background = BackgroundRenderer(model_path, scene_config, self.puppet.capture_size)
             except BaseException:
                 self.close()
                 raise
@@ -418,6 +417,8 @@ class IsaacVisual:
 
             rgb = cv2.warpAffine(rgb, self.puppet.output_to_capture, EGO_SIZE,
                                  flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
+        if self.puppet.use_336l:
+            rgb = native_rgb336(rgb)
         if not warming_up:
             self.submit_s += submitted - started
             self.capture_s += captured - submitted

@@ -222,14 +222,9 @@
           <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.7 0.7 0.7 1"
             mesh="waist_roll_link" />
           <body name="torso_link" pos="0 0 0.019">
-            <!-- G1 Rev 1.0 d435_joint mount, looking forward and 47.6 degrees down.
-                 VGA RGB principal point: Humanoid-Everyday G1 RealSense D435. Vertical FOV: 75 degrees.
-                 principalpixel is the signed MuJoCo frustum offset from the pixel-center midpoint. -->
-            <camera name="head_camera" pos="0.0576235 0.01753 0.42987"
-              xyaxes="0 -1 0 0.7384553406258838 0 0.6743023875837234"
-              resolution="640 480" sensorsize="0.0064 0.0048"
-              focalpixel="312.4261 312.4261"
-              principalpixel="-11.266021728515625 -13.14605712890625"/>
+            <!-- Gemini 336L RGB, R34 USB mount, MJCF head datum (-54 mm). -->
+            <camera name="head_camera" mode="fixed" pos="0.1069465108437319 0.023775378540158 0.4159928800640466"
+              quat="0.659284692378191 0.2556241271785469 -0.2556241271785469 -0.659284692378191" fovy="68.0" />
             <inertial pos="0.00331658 0.000261533 0.179856"
               quat="0.999831 0.000376204 0.0179895 -0.00377704" mass="9.598"
               diaginertia="0.12407 0.111951 0.0325382" />
