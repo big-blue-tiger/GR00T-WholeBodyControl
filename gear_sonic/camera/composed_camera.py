@@ -11,7 +11,7 @@ Usage (on robot)::
         --ego-view-device-id 18443010E1ABC12300 \\
         --port 5555
 
-Supported camera types: ``oak``, ``oak_mono``, ``realsense``,
+Supported camera types: ``oak``, ``oak_mono``, ``realsense``, ``gemini336l`` (ego view),
 ``usb``, or a path to an ``.mp4`` file for replay testing.
 
 Run ``python -m gear_sonic.camera.composed_camera --help`` for all options.
@@ -53,10 +53,10 @@ class ComposedCameraConfig:
     """Camera configuration for the composed camera server."""
 
     ego_view_camera: str | None = "oak"
-    """Camera type for ego view: oak, oak_mono, realsense, zed, usb, or None."""
+    """Camera type for ego view: oak, oak_mono, realsense, gemini336l, usb, or None."""
 
     ego_view_device_id: str | None = None
-    """Device ID for ego view camera (OAK MxID, RealSense serial, USB /dev/video index)."""
+    """Device ID for ego view camera (OAK MxID, Gemini 336L serial, USB /dev/video index)."""
 
     head_camera: str | None = None
     """Camera type for head view."""
@@ -372,6 +372,13 @@ class ComposedCameraSensor(Sensor, SensorServer):
             print(f"Initializing OAK sensor for camera type: {camera_type}")
             return OAKSensor(config=oak_config, mount_position=mount_position, device_id=device_id)
 
+        elif camera_type == "gemini336l":
+            from gear_sonic.camera.drivers.gemini336l import Gemini336LSensor
+
+            if mount_position != CameraMountPosition.EGO_VIEW.value:
+                raise ValueError("Gemini 336L is configured for ego_view only")
+            return Gemini336LSensor(device_id=device_id)
+
         elif camera_type == "realsense":
             from gear_sonic.camera.drivers.realsense import RealSenseSensor
 
@@ -678,7 +685,12 @@ if __name__ == "__main__":
     if config.run_as_server:
         composed_camera = ComposedCameraSensor(config)
         print("Running composed camera server...")
-        composed_camera.run_server()
+        try:
+            composed_camera.run_server()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            composed_camera.close()
     else:
         composed_client = ComposedCameraClientSensor(server_ip="localhost", port=config.port)
         try:

@@ -2,10 +2,11 @@
 
 from functools import cache
 
-WIDTH, HEIGHT = 640, 400
+WIDTH, HEIGHT = 512, 320
 SIZE = (WIDTH, HEIGHT)
 RGB_SHAPE = (HEIGHT, WIDTH, 3)
 VERTICAL_FOV = 68.0
+HORIZONTAL_FOV = 94.0
 
 
 def uses_projection(model, camera_id):
@@ -19,7 +20,7 @@ def _pixel_map():
     # The square-pixel renderer uses the 68° vertical FOV for both focal lengths.
     # Match the nominal 94° horizontal FOV about the pixel-center midpoint.
     fy = (HEIGHT / 2) / np.tan(np.deg2rad(VERTICAL_FOV / 2))
-    fx = (WIDTH / 2) / np.tan(np.deg2rad(94 / 2))
+    fx = (WIDTH / 2) / np.tan(np.deg2rad(HORIZONTAL_FOV / 2))
     cx = (WIDTH - 1) / 2
     y, x = np.indices((HEIGHT, WIDTH), dtype=np.float32)
     return (x - cx) * np.float32(fy / fx) + cx, y

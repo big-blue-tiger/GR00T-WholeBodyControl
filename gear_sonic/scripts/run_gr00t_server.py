@@ -42,6 +42,14 @@ def main():
     print(f"[GR00T] Loading {model} on {args.device}", flush=True)
     checkpoint = checkpoint_identity(model)
     policy = Gr00tPolicy("UNITREE_G1_SONIC", str(model), device=args.device)
+    processor = policy.processor
+    if (not processor.use_albumentations or processor.shortest_image_edge != RGB_SHAPE[0]
+            or processor.crop_fraction != 1.0 or processor.letter_box_transform):
+        print(
+            f"[GR00T] WARNING: checkpoint preprocessing differs from the {RGB_SHAPE[1]}x{RGB_SHAPE[0]} "
+            f"full-frame configuration. See docs/sim2real.md. Active transform: {processor.eval_image_transform}",
+            file=sys.stderr, flush=True,
+        )
     active_episode = None
 
     def get_action_rgb(episode_id, step, rgb, state, prompt):

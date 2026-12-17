@@ -167,6 +167,9 @@ export CUDA_VISIBLE_DEVICES=0
 ```
 
 使用示范数据微调 GR00T 基础模型，供[阶段 3 同步采集](gr00t_simulation.md#gr00t-sync-collect)使用。
+Gemini 336L 使用 512×320 全幅 RGB。首次训练请使用新输出目录，确认 Isaac-GR00T 的
+`from_pretrained()` 支持覆盖短边和裁切比例，并在 `experiment_cfg/final_processor_config.json`
+核对 `shortest_image_edge=320`、`crop_fraction=1.0`，避免沿用旧模型的裁切设置。
 
 ```bash
 USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=96 \
@@ -176,9 +179,9 @@ bash examples/finetune.sh \
   --base-model-path /home/Isaac-GR00T/models/GR00T-N1.7-3B \
   --dataset-path /home/GR00T-WholeBodyControl/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs \
   --embodiment-tag UNITREE_G1_SONIC \
+  --shortest-image-edge 320 --crop-fraction 1.0 \
   --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs \
-  -- --gradient-accumulation-steps 1 \
-  --resume-from-checkpoint
+  -- --gradient-accumulation-steps 1 --random-rotation-angle 0
 ```
 
 - `--dataset-path` 指向导出目录，`--output-dir` 指定模型保存目录。
@@ -274,8 +277,9 @@ EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
 bash examples/finetune.sh \
   --base-model-path "$BASE_CHECKPOINT" --dataset-path "$MIXED_DATASET" \
   --embodiment-tag UNITREE_G1_SONIC \
+  --shortest-image-edge 320 --crop-fraction 1.0 \
   --output-dir /home/Isaac-GR00T/outputs/throw_trash_into_bin_10obj_dataset_no-3dgs_mix_rule_recovery_td_advantage_success-ckpt \
-  -- --gradient-accumulation-steps 1 --advantage-weighted-sft \
+  -- --gradient-accumulation-steps 1 --random-rotation-angle 0 --advantage-weighted-sft \
   --inherit-checkpoint-normalization --constant-learning-rate 4e-5
 ```
 

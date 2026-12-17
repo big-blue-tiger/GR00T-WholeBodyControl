@@ -10,6 +10,8 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
+from gear_sonic.utils.mujoco_sim import gemini336l
+
 
 class FrameStream(IterableDataset):
     """Resume at a consumed batch boundary, irrespective of the loader's prefetch queue.
@@ -137,6 +139,7 @@ def train(job):
     sys.argv = [
         "launch_finetune", "--base-model-path", resume or cfg["base_model"],
         "--dataset-path", job["dataset"], "--embodiment-tag", "UNITREE_G1_SONIC",
+        "--shortest-image-edge", str(gemini336l.HEIGHT), "--crop-fraction", "1.0", "--random-rotation-angle", "0",
         "--output-dir", str(output), "--num-gpus", "1", "--global-batch-size", str(cfg["batch_size"]),
         "--gradient-accumulation-steps", "1", "--max-steps", str(target),
         "--learning-rate", str(cfg["bc_lr"]), "--warmup-ratio", "0", "--save-steps", str(cfg["save_steps"]),
