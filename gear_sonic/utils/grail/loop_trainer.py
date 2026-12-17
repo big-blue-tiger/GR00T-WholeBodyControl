@@ -96,6 +96,7 @@ def train(job):
             # This callback runs after GR00T has copied its processor and stats.
             folder = output / f"checkpoint-{state.global_step}"
             record = dict(fingerprint=job["fingerprint"], step=state.global_step,
+                          batch_size=cfg["batch_size"],
                           consumed_batches=state.global_step - stream_start)
             pending = folder / "loop.tmp"
             pending.write_text(json.dumps(record))

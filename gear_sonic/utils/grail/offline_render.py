@@ -102,16 +102,94 @@ def gpu_info():
 
 
 def run_children(jobs, directory, name):
+    """Optionally put Kit on a separate per-user inotify quota in root containers."""
+    cpu_limit = os.environ.get("GRAIL_RENDER_CPUS_PER_WORKER")
+    if cpu_limit is not None:
+        width = int(cpu_limit)
+        allowed = sorted(os.sched_getaffinity(0))
+        if width < 1 or width * len(jobs) > len(allowed):
+            raise ValueError(
+                f"GRAIL_RENDER_CPUS_PER_WORKER={width} must be positive and fit "
+                f"{len(jobs)} workers on {len(allowed)} available logical CPUs"
+            )
+        jobs = [dict(job, cpu_ids=allowed[i * width:(i + 1) * width])
+                for i, job in enumerate(jobs)]
+    account = os.environ.get("GRAIL_RENDER_USER")
+    if not account:
+        if os.environ.get("GRAIL_RENDER_SHADER_CACHE"):
+            raise ValueError("GRAIL_RENDER_SHADER_CACHE requires GRAIL_RENDER_USER")
+        return _run_children(jobs, directory, name, kit_environment(), {})
+
+    import pwd
+    from .render_pipeline import atomic_json
+
+    user = pwd.getpwnam(account)
+    if os.geteuid() != 0 or user.pw_uid == 0:
+        raise ValueError("GRAIL_RENDER_USER requires a root supervisor and a non-root worker account")
+    credentials = dict(user=user.pw_uid, group=user.pw_gid, extra_groups=[])
+    directory.mkdir(parents=True, exist_ok=True)
+    # Keep configs, logs, and the output root under supervisor control. Only
+    # pending episodes need writable directories for atomic file replacement.
+    for job in jobs:
+        for episode in job["episodes"]:
+            destination = directory / Path(episode).parent.name
+            destination.mkdir(exist_ok=True)
+            if destination.is_symlink():
+                raise ValueError(f"Refusing symlinked render destination: {destination}")
+            os.chown(destination, user.pw_uid, user.pw_gid, follow_symlinks=False)
+            for temporary in ("ego_view.partial.mp4", "frames.partial.npz", "render.json.tmp"):
+                (destination / temporary).unlink(missing_ok=True)
+
+    with TemporaryDirectory(prefix="grail-kit-", dir="/tmp") as home:
+        portable = Path(home) / "kit"
+        portable.mkdir()
+        os.chown(portable, user.pw_uid, user.pw_gid)
+        os.chown(home, user.pw_uid, user.pw_gid)
+        environment = kit_environment()
+        environment.pop("GRAIL_ISAAC_PORTABLE_ROOT", None)
+        environment.update(
+            HOME=home, USER=account, LOGNAME=account, TMPDIR=home,
+            XDG_CACHE_HOME=f"{home}/.cache", HF_HOME=f"{home}/.cache/huggingface",
+            GRAIL_KIT_PORTABLE_ROOT=str(portable),
+        )
+        isolated = [dict(job, scratch=home) for job in jobs]
+        _run_children(isolated, directory, name, environment, credentials)
+        for job in jobs:
+            metrics = f'worker_metrics_{job["worker_index"]}.json'
+            atomic_json(directory / metrics, json.loads((Path(home) / metrics).read_text()))
+
+
+def _run_children(jobs, directory, name, environment, credentials):
     """Monitor every worker, and terminate the entire group on any failure."""
     import signal
 
+    stagger = int(environment.get("GRAIL_RENDER_STAGGER_SECONDS", 0))
+    if stagger < 0:
+        raise ValueError("GRAIL_RENDER_STAGGER_SECONDS must be nonnegative")
     processes = []
     failed = True
     directory.mkdir(parents=True, exist_ok=True)
     try:
-        for index, job in enumerate(jobs):
+        next_start = time.monotonic()
+        while True:
+            # Keep monitoring earlier workers during staggered Kit startup.
+            for index, process in enumerate(processes):
+                if process.poll() not in (None, 0):
+                    raise RuntimeError(
+                        f'Isaac worker failed; see {directory / f"{name}_{index}.log"}'
+                    )
+            index = len(processes)
+            if index == len(jobs) and all(process.returncode == 0 for process in processes):
+                break
+            if index == len(jobs) or time.monotonic() < next_start:
+                time.sleep(0.2)
+                continue
+            job = jobs[index]
             config = directory / f"{name}_{index}.json"
             config.write_text(json.dumps(job))
+            if credentials:
+                os.chown(config, -1, credentials["group"])
+                config.chmod(0o640)
             with (directory / f"{name}_{index}.log").open("w") as log:
                 processes.append(
                     subprocess.Popen(
@@ -123,19 +201,14 @@ def run_children(jobs, directory, name):
                         ],
                         stdout=log,
                         stderr=subprocess.STDOUT,
-                        env=kit_environment(),
+                        env=environment,
                         start_new_session=True,
+                        **credentials,
                     )
                 )
-        while any(process.poll() is None for process in processes):
-            for index, process in enumerate(processes):
-                if process.poll() not in (None, 0):
-                    raise RuntimeError(
-                        f'Isaac worker failed; see {directory / f"{name}_{index}.log"}'
-                    )
-            time.sleep(0.2)
-        if any(process.returncode for process in processes):
-            raise RuntimeError(f"Isaac workers failed; see {directory / name}")
+            next_start = time.monotonic() + stagger
+            if stagger:
+                print(f"[OfflineRender] launched worker {index + 1}/{len(jobs)} (stagger {stagger}s)", flush=True)
         failed = False
     finally:
         for process in processes:
@@ -174,9 +247,30 @@ def scene_assets(scene_path, *, no_3dgs=False):
     return source, dependencies, background
 
 
+def isaac_versions():
+    """Identify a pip installation or the standalone Isaac Sim bundle without starting Kit."""
+    from importlib import metadata, util
+
+    try:
+        return {name: metadata.version(name)
+                for name in ("isaacsim", "isaacsim-kernel", "isaacsim-replicator")}
+    except metadata.PackageNotFoundError:
+        spec = util.find_spec("isaacsim")
+        if not spec or not spec.origin:
+            raise
+        # Standalone layout: <root>/python_packages/isaacsim/__init__.py
+        packages = Path(spec.origin).resolve().parent.parent
+        version = packages.parent / "VERSION"
+        if packages.name != "python_packages" or not version.is_file():
+            raise
+        build = version.read_text().strip()
+        if not build:
+            raise ValueError(f"Empty Isaac Sim build identifier in {version}")
+        return {"isaacsim-standalone": build}
+
+
 def render_identity(paths, requested, encode_workers, gpu, *, no_3dgs=False):
     """Fingerprint assets and implementation without launching a renderer."""
-    from importlib import metadata
 
     from gear_sonic.utils.mujoco_sim.isaac_background import occlusion_proxy_path, uses_layered_rendering
 
@@ -209,8 +303,7 @@ def render_identity(paths, requested, encode_workers, gpu, *, no_3dgs=False):
         gpu=gpu["name"],
         memory=gpu["total_mib"],
         driver=gpu["driver"],
-        isaac_versions={name: metadata.version(name)
-                        for name in ("isaacsim", "isaacsim-kernel", "isaacsim-replicator")},
+        isaac_versions=isaac_versions(),
         python=sys.prefix,
         scene=next(iter(scene_hashes.values())) if len(scene_hashes) == 1 else scene_hashes,
         config=dict(VISUAL_CONFIG, no_3dgs=no_3dgs),
@@ -341,7 +434,7 @@ def render_episodes(visual, job, pool, scene_path):
             history.append(identifier)
         encoders.wait(history)
         finished = time.perf_counter()
-        atomic_json(Path(job["output"]) / f'worker_metrics_{job["worker_index"]}.json', dict(
+        atomic_json(Path(job.get("scratch", job["output"])) / f'worker_metrics_{job["worker_index"]}.json', dict(
             wall_s=finished-started, pipeline_started_monotonic=started,
             pipeline_finished_monotonic=finished, frames=frames,
             prepare_s=prepare_s, pose_wait_s=pose_wait_s,
@@ -355,10 +448,47 @@ def render_episodes(visual, job, pool, scene_path):
         encoders.close(abort=sys.exc_info()[0] is not None)
 
 
+def _link_shader_cache(portable, root):
+    """Run after dropping privileges; only persist the two Kit shader caches."""
+    if not root.is_absolute():
+        raise ValueError("GRAIL_RENDER_SHADER_CACHE must be an absolute path")
+    cache = portable / "cache"
+    cache.mkdir(exist_ok=True)
+    root.mkdir(mode=0o700, exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid != os.geteuid():
+        raise ValueError(f"Expected a worker-owned shader cache directory: {root}")
+    for name in ("nv_shadercache", "shadercache"):
+        target = root / name
+        target.mkdir(mode=0o700, exist_ok=True)
+        if target.is_symlink() or target.stat().st_uid != os.geteuid():
+            raise ValueError(f"Expected a worker-owned shader cache directory: {target}")
+        link = cache / name
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except FileExistsError:
+            # Another worker in the same run can install the link first.
+            if not link.is_symlink() or link.readlink() != target:
+                raise
+    print(f"[OfflineRender] persistent Kit shader cache={root}", flush=True)
+
+
 def run_jobs(job):
-    sys.argv[:] = sys.argv[:1]
+    # Bind before any native imports so Kit, the encoder and replay inherit
+    # this worker's mask. SimulationApp sizes its pools from os.cpu_count(),
+    # which ignores affinity, and also overrides OPENBLAS_NUM_THREADS.
+    if "cpu_ids" in job:
+        os.sched_setaffinity(0, job["cpu_ids"])
+        threads = min(len(job["cpu_ids"]), int(os.environ.get("GRAIL_ISAAC_CPU_THREADS", "32")))
+        os.environ["GRAIL_ISAAC_CPU_THREADS"] = str(threads)
+        print(f"[OfflineRender] CPUs={job['cpu_ids']} Isaac threads={threads}", flush=True)
+    # Offline workers never hot-reload extensions. Leave inotify capacity for
+    # OmniClient's file provider when many Kit processes share the same UID.
+    sys.argv[:] = [sys.argv[0], "--/app/extensions/fsWatcherEnabled=false"]
     portable_root = os.environ.get("GRAIL_KIT_PORTABLE_ROOT")
     if portable_root:
+        shader_cache = os.environ.get("GRAIL_RENDER_SHADER_CACHE")
+        if shader_cache:
+            _link_shader_cache(Path(portable_root), Path(shader_cache))
         sys.argv.extend(("--portable-root", portable_root))
     os.environ.setdefault("MUJOCO_GL", "egl")
     from gear_sonic.utils.mujoco_sim.render_worker import create_camera_app
@@ -366,7 +496,7 @@ def run_jobs(job):
     boot_started = time.perf_counter()
     app = create_camera_app()
     visual = None
-    textures = TemporaryDirectory(dir=job["output"])
+    textures = TemporaryDirectory(dir=job.get("scratch", job["output"]))
     try:
         from concurrent.futures import ProcessPoolExecutor
         import multiprocessing as mp

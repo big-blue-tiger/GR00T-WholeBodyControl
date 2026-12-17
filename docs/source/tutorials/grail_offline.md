@@ -112,6 +112,11 @@ python -m gear_sonic.scripts.grail_offline render \
 
 - `--no-3dgs` 使用带红色方块的网格场景，省略时使用红桶扫描场景。
 - `--render-envs` 指定并行渲染环境数，`--resume` 继续未完成的任务。
+- 在共享 Linux 主机上，可设置 `GRAIL_RENDER_CPUS_PER_WORKER=2`，给每个离线渲染进程分配两个互不重叠的逻辑 CPU，并将 Isaac 线程池上限设为 2（已有更低的 `GRAIL_ISAAC_CPU_THREADS` 时保留该值）。14 个进程需要父进程可用的逻辑 CPU 至少有 28 个。默认不绑定 CPU。
+- 训练循环可设置 `GRAIL_RENDER_WORKERS=13` 覆盖本次渲染进程数（范围为 1 到 `render_max`），优先于 `GRAIL_FIXED_RENDER_ENVS=1`，无需更改实验配置。设置 `GRAIL_RENDER_STAGGER_SECONDS=15` 可让相邻的 Isaac 进程间隔至少 15 秒启动，默认同时启动。
+- `GRAIL_GPU_TARGET_GIB=43` 可收紧训练循环的整卡显存预算。首次采样超限时先释放已有临时分配，若仍超限则停止当前子任务。指定固定并发的渲染任务会减少一个进程并断点重试。采样有延迟，无法保证瞬时显存峰值，请为其他进程和加载峰值预留余量。
+- 在首个训练断点生成前可设置 `GRAIL_TRAIN_BATCH_SIZE=88` 降低单卡训练批量，范围为 1 到配置中的 `batch_size`。梯度累积仍为 1，优化步数和学习率计划保持不变，每步样本数会减少。断点会记录实际批量，恢复训练和后续轮次自动沿用。旧断点按原配置批量恢复，禁止中途改动批量以免错位读取训练样本。
+- 在使用 `GRAIL_RENDER_USER` 的容器中，可设置 `GRAIL_RENDER_SHADER_CACHE=/tmp/grail-shaders-1000` 复用 Isaac 的 `nv_shadercache` 和 `shadercache`，减少反复冷启动的编译开销。使用该渲染用户拥有的独立目录，或由该用户在已有父目录下自动创建。Kit 日志、配置和其他数据仍使用本次运行的临时目录。
 
 用 `--labels success` 将成功轨迹和视频导出到新的 LeRobot v2.1 数据集目录。
 

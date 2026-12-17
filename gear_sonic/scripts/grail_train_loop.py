@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -43,6 +44,27 @@ SCORER = "gear_sonic.scripts.score_grail_rollouts"
 TRAINER = "gear_sonic.utils.grail.loop_trainer"
 DEFAULT_ROOT = ROOT / "outputs/grail_10obj_100k_dec14"
 GIB = 1024 ** 3
+
+
+def allow_recovery_render_access(work):
+    """Let the isolated renderer traverse private object directories copied from eval."""
+    account = os.environ.get("GRAIL_RENDER_USER")
+    if not account:
+        return
+    import pwd
+
+    group = pwd.getpwnam(account).pw_gid
+    for mode in ("score", "rules"):
+        objects = work / f"recovery_{mode}" / "objects"
+        if objects.is_symlink() or objects.parent.is_symlink():
+            raise ValueError(f"Refusing symlinked recovery assets: {objects}")
+        for scene in objects.glob("*/scene.json"):
+            directory = scene.parent
+            if directory.is_symlink():
+                raise ValueError(f"Refusing symlinked recovery object: {directory}")
+            if stat.S_IMODE(directory.stat().st_mode) == 0o700:
+                os.chown(directory, -1, group, follow_symlinks=False)
+                directory.chmod(0o710)
 
 
 def defaults():
@@ -155,6 +177,16 @@ class Pipeline:
         self.models = root / "checkpoints"
         self.work = root / "workspace"
         self.runtime = Runtime(cfg, self.work, root / "pipeline.log")
+        self.train_batch = None
+        if "GRAIL_TRAIN_BATCH_SIZE" in os.environ:
+            self.train_batch = int(os.environ["GRAIL_TRAIN_BATCH_SIZE"])
+            if not 1 <= self.train_batch <= cfg["batch_size"]:
+                raise ValueError(f'GRAIL_TRAIN_BATCH_SIZE must be between 1 and {cfg["batch_size"]}')
+        self.render_workers = None
+        if "GRAIL_RENDER_WORKERS" in os.environ or os.environ.get("GRAIL_FIXED_RENDER_ENVS") == "1":
+            self.render_workers = int(os.environ.get("GRAIL_RENDER_WORKERS", cfg["render_envs"]))
+            if not 1 <= self.render_workers <= cfg["render_max"]:
+                raise ValueError(f'GRAIL_RENDER_WORKERS must be between 1 and {cfg["render_max"]}')
         self.state_path = root / "state.json"
         self.state = None
 
@@ -186,10 +218,18 @@ class Pipeline:
             subprocess.run([cfg["train_python"], "-c",
                             "from gr00t.configs.finetune_config import FinetuneConfig as C; "
                             "from gr00t.experiment.experiment import Gr00tTrainer; "
+                            # GR00T's launch_finetune selects adamw_bnb_8bit.
+                            "from bitsandbytes.optim import AdamW8bit; "
+                            "from importlib.util import find_spec\n"
+                            "if find_spec('deepspeed') is not None: import deepspeed\n"
                             f"assert all(hasattr(C, key) for key in {required!r})"],
                            cwd=repo, env=self.runtime.train_env, stdout=stream, stderr=subprocess.STDOUT, check=True)
         used, free, total = memory_mib(cfg["gpu"])
         LOG.info("GPU used/free/total MiB %d/%d/%d", used, free, total)
+        if self.runtime.explicit_limit:
+            LOG.info("GPU sampled limit %d MiB", self.runtime.budget)
+            if used > self.runtime.budget:
+                raise MemoryLimit(f"GPU memory already above limit at {used} MiB")
         if total < self.runtime.budget:
             raise ValueError("gpu_target_gib exceeds device capacity")
         self.check_disk()
@@ -342,6 +382,18 @@ class Pipeline:
     def adaptive(self, kind, count, command):
         # Change concurrency between completed jobs. On failure retry this job with --resume.
         cfg, profiles = self.cfg, self.state["concurrency"]
+        if kind == "render" and self.render_workers is not None:
+            workers = min(count, self.render_workers)
+            while True:
+                LOG.info("render workers=%d (fixed concurrency)", workers)
+                try:
+                    self.runtime.run(*command(workers), adaptive=True)
+                    return
+                except MemoryLimit:
+                    if workers == 1 or not self.runtime.explicit_limit:
+                        raise
+                    workers -= 1
+                    LOG.warning("retry render with %d workers after GPU memory pressure", workers)
         profile = profiles.setdefault(kind, dict(next=cfg[kind + "_envs"], ceiling=cfg[kind + "_max"]))
         n = min(count, profile["next"])
         while True:
@@ -502,6 +554,8 @@ class Pipeline:
                     self.stage("score_recovery")
                     self.score(filtered, scores)
                 self.stage("render")
+                if not demo:
+                    allow_recovery_render_access(self.work)
                 renders = self.work / "renders"
                 self.adaptive("render", count, lambda n: [
                     OFFLINE, "render", "--traces", filtered, "--output", renders, "--resume",
@@ -551,25 +605,40 @@ class Pipeline:
         output = self.work / "training"
         output.mkdir(exist_ok=True)
         final = self.models / f"checkpoint-{target}"
-        fingerprint = json_digest([self.state["identity"], self.state["threshold_digest"],
-                                   active["input_model"], start, target, digest])
+        resume = self.models / f"checkpoint-{start}" if start else None
+        current = start
+        for marker in output.glob("checkpoint-*/loop.json"):
+            step = int(marker.parent.name.split("-")[1])
+            if current < step <= target:
+                resume, current = marker.parent, step
         if final.exists():
-            return check_checkpoint(final, target, fingerprint)
-        base = self.models / f"checkpoint-{start}" if start else None
-        candidates = sorted(output.glob("checkpoint-*/loop.json"),
-                            key=lambda p: int(p.parent.name.split("-")[1]), reverse=True)
+            resume, current = final, target
 
-        def latest():
-            for marker in candidates:
-                step = int(marker.parent.name.split("-")[1])
-                if start < step <= target:
-                    return check_checkpoint(marker.parent, step, fingerprint), step
-            return base, start
-
-        resume, current = latest()
+        # FrameStream skips consumed batches, so their size must survive both
+        # interrupted rounds and the continuous no-recovery stream across rounds.
+        configured = self.cfg["batch_size"]
+        batch = self.train_batch or configured
+        if resume is not None:
+            saved_batch = read_json(resume / "loop.json").get("batch_size", configured)
+            if type(saved_batch) is not int or not 1 <= saved_batch <= configured:
+                raise ValueError(f"invalid checkpoint batch size at {resume}")
+            if self.train_batch is not None and self.train_batch != saved_batch:
+                raise ValueError(f"GRAIL_TRAIN_BATCH_SIZE must match checkpoint batch size {saved_batch}")
+            batch = saved_batch
+        identity = [self.state["identity"], self.state["threshold_digest"], active["input_model"],
+                    start, target, digest]
+        if batch != configured:
+            identity.append({"batch_size": batch})
+        fingerprint = json_digest(identity)
+        LOG.info("training batch_size=%d configured=%d step=%d target=%d", batch, configured, current, target)
+        if current > start:
+            check_checkpoint(resume, current, fingerprint)
+            if resume == final:
+                return final
         if current < target:
             self.check_disk(extra=32)
-            job = dict(fingerprint=fingerprint, settings=self.cfg, output=str(output), dataset=str(dataset),
+            job = dict(fingerprint=fingerprint, settings=dict(self.cfg, batch_size=batch),
+                       output=str(output), dataset=str(dataset),
                        start=start, target=target, step=current, resume=str(resume) if resume else None)
             path = self.work / "training_job.json"
             atomic_json(path, job)

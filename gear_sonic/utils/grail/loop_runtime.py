@@ -14,10 +14,17 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def memory_mib(gpu):
-    result = subprocess.check_output(
-        ["nvidia-smi", "-i", str(gpu), "--query-gpu=memory.used,memory.free,memory.total",
-         "--format=csv,noheader,nounits"], text=True, timeout=10,
-    )
+    command = ["nvidia-smi", "-i", str(gpu), "--query-gpu=memory.used,memory.free,memory.total",
+               "--format=csv,noheader,nounits"]
+    # Busy Kit startup can stall NVML. Require a fresh sample on every tick.
+    for attempt in range(1, 4):
+        try:
+            result = subprocess.check_output(command, text=True, timeout=10)
+            break
+        except subprocess.TimeoutExpired:
+            if attempt == 3:
+                raise
+            LOG.warning("GPU %s memory query timed out after 10s, retry %d/2", gpu, attempt)
     used, free, total = map(int, result.strip().split(","))
     return used, free, total
 
@@ -61,7 +68,12 @@ class MemoryLimit(RuntimeError):
 class Runtime:
     def __init__(self, cfg, work, log):
         self.cfg, self.work, self.log = cfg, work, log
-        self.budget = cfg["gpu_target_gib"] * 1024
+        # Runtime limits can tighten a resumed run without changing its identity.
+        target = int(os.environ.get("GRAIL_GPU_TARGET_GIB", cfg["gpu_target_gib"]))
+        if not 1 <= target <= cfg["gpu_target_gib"]:
+            raise ValueError(f'GRAIL_GPU_TARGET_GIB must be between 1 and {cfg["gpu_target_gib"]}')
+        self.budget = target * 1024
+        self.explicit_limit = "GRAIL_GPU_TARGET_GIB" in os.environ
         self.guard = self.server = None
         self.env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(cfg["gpu"]), PYTHONUNBUFFERED="1",
                         OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
@@ -72,6 +84,16 @@ class Runtime:
             HF_HUB_CACHE=str(repo / "models/hf-cache"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
             GROOT_PATCH_MISTRAL="1", GROOT_HF_LOCAL_FIRST="1", NO_ALBUMENTATIONS_UPDATE="1",
         )
+        # Isaac's CUDA_HOME can contain only runtime libraries. DeepSpeed
+        # probes nvcc even when the single-GPU trainer uses no CUDA extensions.
+        cuda_home = self.env.get("GRAIL_TRAIN_CUDA_HOME")
+        if cuda_home:
+            toolkit = Path(cuda_home).expanduser().resolve()
+            nvcc = toolkit / "bin" / "nvcc"
+            if not nvcc.is_file() or not os.access(nvcc, os.X_OK):
+                raise ValueError(f"GRAIL_TRAIN_CUDA_HOME requires an executable compiler at {nvcc}")
+            self.train_env.update(CUDA_HOME=str(toolkit),
+                                  PATH=os.pathsep.join([str(nvcc.parent), self.env.get("PATH", os.defpath)]))
 
     @contextmanager
     def grail(self):
@@ -145,9 +167,12 @@ while os.getppid() == int(parent):
                     LOG.warning("releasing temporary allocation early")
                     self.guard.terminate()
                     self.guard.wait(timeout=15)
+                    if self.explicit_limit:
+                        used, free, _ = memory_mib(self.cfg["gpu"])
+                        over = int(used > self.budget)
                 if self.server and self.server.poll() is not None:
                     raise RuntimeError("GR00T server terminated during evaluation")
-                if adaptive and (over >= 3 or free < 512):
+                if (self.explicit_limit and over) or (adaptive and (over >= 3 or free < 512)):
                     raise MemoryLimit(f"GPU memory pressure at {used} MiB")
                 if on_tick and tick % 10 == 0:
                     on_tick()
