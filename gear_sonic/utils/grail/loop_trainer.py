@@ -3,13 +3,13 @@
 import json
 import math
 from pathlib import Path
-import runpy
 import sys
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
+from gear_sonic.scripts.grail_finetune import TrainingRGB, launch
 from gear_sonic.utils.mujoco_sim import gemini336l
 
 
@@ -41,6 +41,9 @@ class FrameStream(IterableDataset):
                 if skip >= length:
                     skip -= length
                     continue
+                transform = self.dataset.processor.train_image_transform
+                if isinstance(transform, TrainingRGB):
+                    transform.rng = np.random.default_rng([self.seed, epoch, int(shard), 2])
                 samples = self.dataset.get_shard(int(shard))
                 if len(samples) != length:
                     raise ValueError("GR00T shard length changed during training")
@@ -150,7 +153,7 @@ def train(job):
         sys.argv.append("--inherit-checkpoint-normalization")
     if weighted:
         sys.argv.append("--advantage-weighted-sft")
-    runpy.run_module("gr00t.experiment.launch_finetune", run_name="__main__")
+    launch()
 
 
 if __name__ == "__main__":

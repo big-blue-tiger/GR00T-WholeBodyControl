@@ -17,6 +17,7 @@ import time
 import traceback
 
 from gear_sonic.utils.grail.offline_task import DEFAULT_TASK_TEMPLATE
+from gear_sonic.utils.grail.randomization import enabled
 
 ROOT = Path(__file__).resolve().parents[2]
 INFERENCE_STEPS = 20
@@ -57,7 +58,7 @@ def preview_publisher(context, port):
     return socket
 
 
-def request_action(socket, episode_id, step, rgb, state, prompt):
+def request_action(socket, episode_id, step, rgb, state, prompt, min_latency=0.):
     import msgpack
     import numpy as np
     import zmq
@@ -81,24 +82,36 @@ def request_action(socket, episode_id, step, rgb, state, prompt):
         raise ValueError("GR00T returned nonfinite actions")
     tokens = actions[:, :64]
     tokens[:] = np.clip(np.rint(tokens * 16), -16, 15) / 16
+    # Only the inference worker waits. Include the actual RPC time in the sampled latency.
+    remaining = min_latency - (time.monotonic() - started)
+    if remaining > 0:
+        time.sleep(remaining)
     return episode_id, step, actions, time.monotonic() - started
 
 
-def submit_observation(worker, socket, env, rgb):
+def submit_observation(worker, socket, env, rgb, *, min_latency=0.):
     from gear_sonic.utils.data_collection.transforms import compute_projected_gravity
 
     joints = env.data.qpos[env.qadr]
+    gravity = compute_projected_gravity(env.data.qpos[3:7])
+    if env.gr00t_noise is not None:
+        noise = env.gr00t_noise[env.step_index]
+        joints += noise[:43]
+        gravity += noise[43:]
     state = {key: joints[indices] for key, indices in STATE_GROUPS.items()}
-    state["projected_gravity"] = compute_projected_gravity(env.data.qpos[3:7])
+    state["projected_gravity"] = gravity
     state_bytes = {key: values.astype("<f4", copy=False).tobytes() for key, values in state.items()}
     return worker.submit(
-        request_action, socket, env.episode, env.step_index, rgb, state_bytes, env.task_description,
+        request_action, socket, env.episode, env.step_index, rgb, state_bytes, env.task_description, min_latency,
     )
 
 
 def run_episode(env, visual, decoder, infer, encode, pending, *, synchronous=False, check_stop=None):
     import numpy as np
 
+    from gear_sonic.utils.grail.randomization import observation_noise
+
+    env.gr00t_noise = observation_noise(env.params, env.steps)
     env.record_integration_state()
     env.trace["decoder_action"] = np.empty((env.steps, 29), dtype=np.float32)
     env.trace["observation_step"] = np.empty(env.steps, dtype=np.int32)
@@ -111,6 +124,10 @@ def run_episode(env, visual, decoder, infer, encode, pending, *, synchronous=Fal
     # Expire the sync chunk at the request boundary so physics waits for the next reply.
     usable_steps = request_interval if synchronous else CHUNK_STEPS + HOLD_STEPS
     last_request = -request_interval
+    latency = None
+    if not synchronous and env.params:
+        latency = np.random.default_rng([env.seed, 4])
+        env.trace["inference_delay_s"] = np.zeros(env.steps, dtype=np.float32)
     encoded = None
     for step in range(env.steps):
         if check_stop is not None:
@@ -130,7 +147,12 @@ def run_episode(env, visual, decoder, infer, encode, pending, *, synchronous=Fal
             offset = step - source_step
             has_action = chunk is not None and offset < usable_steps
             if pending is None and (not has_action or step - last_request >= request_interval):
-                pending = infer(env, rgb)
+                if latency is None:
+                    pending = infer(env, rgb)
+                else:
+                    delay = latency.uniform(.025, .080)
+                    env.trace["inference_delay_s"][step] = delay
+                    pending = infer(env, rgb, min_latency=delay)
                 last_request = step
             if has_action:
                 break
@@ -271,7 +293,7 @@ def collect(args, app, keys, check_stop):
             for episode, seed, case in episodes:
                 check_stop()
                 env.start_episode(episode, seed)
-                visual.set_layout(env.reset_details["layout"])
+                visual.set_episode(env.reset_details)
                 if case is not None:
                     if env.task_description != case["task"]:
                         raise ValueError(f"Episode {episode} task differs from the frozen placement")
@@ -287,7 +309,7 @@ def collect(args, app, keys, check_stop):
                         env, visual, decoder, infer, encode, pending,
                         synchronous=synchronous, check_stop=check_stop,
                     )
-                    encoder.submit(video.finish, env.trace["sim_time"][:-1], env.reset_details["layout"]).result()
+                    encoder.submit(video.finish, env.trace["sim_time"][:-1], env.reset_details).result()
                 finally:
                     encoder.submit(video.close).result()
                 path = env.save()
@@ -464,7 +486,7 @@ def run_manifest(args):
         raise ValueError("Lab100 assets, initial pose, scene config or robot model differ from the manifest")
     episodes = manifest["episodes"]
     checkpoint = checkpoint_identity(args.checkpoint)
-    identity = dict(manifest_sha256=json_digest(manifest), checkpoint=checkpoint,
+    identity = dict(manifest_sha256=json_digest(manifest), checkpoint=checkpoint, randomize=enabled(),
                     decoder_sha256=digest_file(args.decoder_model), steps=args.steps, task=args.task)
     if args.no_3dgs:
         identity.update(no_3dgs=True)

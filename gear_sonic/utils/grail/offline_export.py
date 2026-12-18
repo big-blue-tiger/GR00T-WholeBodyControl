@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from .offline_data import mask_recovery_advantage, recovery_step
+from .randomization import observation_noise
 
 
 def export(args, *, training_dataset=False):
@@ -156,21 +157,26 @@ def _export_episodes(traces, renders, output, selected, scores=None, *, training
         n = meta["transitions"]
         rendered = renders / path.parent.name
         info = json.loads((rendered / "render.json").read_text())
-        if info["layout"] != meta["reset"]["layout"]:
-            raise ValueError(f"Video layout does not match trajectory: {path}")
+        if any(info.get(k) != meta["reset"].get(k) for k in ("layout", "randomization")):
+            raise ValueError(f"Video layout or randomization does not match trajectory: {path}")
         with np.load(rendered / "frames.npz", allow_pickle=False) as frames:
             if not np.array_equal(frames["frame_index"], np.arange(n)) or not np.array_equal(
                 frames["timestamp"], trace["sim_time"][:n]
             ) or info["frames"] != n:
                 raise ValueError(f"rendered frames do not match trajectory: {path}")
+        joints = trace["qpos"][:, qadr]
+        gravity = np.stack([compute_projected_gravity(q[3:7]) for q in trace["qpos"]])
+        noise = observation_noise(meta["reset"].get("randomization"), n + 1)
+        if noise is not None:
+            joints += noise[:, :43]
+            gravity += noise[:, 43:]
         state = np.stack([
             robot.get_configuration_from_actuated_joints(
-                body_actuated_joint_values=q[qadr[:29]],
-                left_hand_actuated_joint_values=q[qadr[29:36]],
-                right_hand_actuated_joint_values=q[qadr[36:]],
-            ) for q in trace["qpos"]
+                body_actuated_joint_values=q[:29],
+                left_hand_actuated_joint_values=q[29:36],
+                right_hand_actuated_joint_values=q[36:],
+            ) for q in joints
         ])
-        gravity = np.stack([compute_projected_gravity(q[3:7]) for q in trace["qpos"]])
         columns = {
             "timestamp": trace["sim_time"][:n],
             "observation.state": state[:-1], "next.observation.state": state[1:],

@@ -71,13 +71,14 @@ class StateRenderProcess:
             self.stop()
             raise
 
-    def publish(self, data, *, layout=None):
+    def publish(self, data, *, grail=None):
         if self._failed or self._closed:
             return
         self.sequence += 1
         packet = msgpack.packb(dict(
             sequence=self.sequence, sim_time=float(data.time), timestamp=time.time(),
-            object_key=self.object_key, layout=layout,
+            object_key=self.object_key, episode_id=grail.episode_id if grail else None,
+            layout=grail.layout if grail else None, seed=grail.episode_metadata["seed"] if grail else None,
             qpos=np.asarray(data.qpos, dtype="<f8").tobytes(),
             mocap_pos=np.asarray(data.mocap_pos, dtype="<f8").tobytes(),
             mocap_quat=np.asarray(data.mocap_quat, dtype="<f8").tobytes(),

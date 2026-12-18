@@ -1,5 +1,6 @@
 """Simulation-side task, episode, actor IPC and existing C++ v4 bridge."""
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import json
 import time
@@ -17,6 +18,7 @@ from .observations import Observations
 from .offline_data import SUCCESS_DISTANCE_M, object_position_columns
 from .offline_task import DEFAULT_TASK_NAME, OFFLINE_TASKS, describe_task
 from .plan import CarryPlannerConfig
+from .randomization import sample
 from .task import CarryTask
 from .transport import pack, socket, unpack
 
@@ -94,9 +96,16 @@ class GrailRuntime:
         self.episode += 1
         self.episode_id = f"{self.session}:{self.episode}"
         seed = self.seed + (self.completed_episodes if self.total_episodes else self.episode - 1)
+        self.params = sample(seed)
         self.plan, details = reset_scene(
             self.model, self.data, self.cfg, self.manifest, self.initial, np.random.default_rng(seed), self.planner,
+            self.params,
         )
+        if self.params:
+            self.env.torque_limit[:] = self.model.actuator_ctrlrange[:, 1]
+            delay = round(self.params["hand_delay"] * .02 / self.env.sim_dt)
+            self.hand_commands = deque(maxlen=delay + 1)
+            self.hand_start = np.concatenate(self.initial_hands())
         self.layout = details["layout"]
         self.reset_details = details
         self.episode_metadata = dict(

@@ -15,6 +15,7 @@ from .observations import Observations
 from .offline_data import distance_label, object_position_columns
 from .offline_task import describe_task
 from .plan import PLAN_FPS, CarryPlan, CarryPlannerConfig
+from .randomization import apply_physics, hand_command, sample
 from .task import CarryTask
 
 BODY_NAMES = (
@@ -100,9 +101,10 @@ class OfflineEnvironment:
         self.recovery = None
         self.turns = []
         self.episode, self.seed, self.step_index = episode, seed, 0
+        self.params = sample(seed)
         self.plan, self.reset_details = reset_scene(
             self.model, self.data, self.cfg, self.manifest, self.initial,
-            np.random.default_rng(seed), self.planner,
+            np.random.default_rng(seed), self.planner, self.params,
         )
         self.task = CarryTask(
             self.plan, self.planner.pickup_settle_s, release_by_distance=self.release_by_distance,
@@ -140,6 +142,9 @@ class OfflineEnvironment:
 
     def start_replay(self, metadata, trace):
         self.step_index = 0
+        self.trace = trace
+        self.params = metadata["reset"].get("randomization")
+        apply_physics(self.model, self.data, self.manifest, self.params)
         mujoco.mj_resetData(self.model, self.data)
         load_boundary(self, trace, 0)
         self.reset_details = metadata["reset"]
@@ -242,6 +247,14 @@ class OfflineEnvironment:
 
     def advance_physics(self, command, *, forward=True):
         start = time.perf_counter()
+        if self.params:
+            # The trace is the undelayed command queue, including the pre-takeover prefix.
+            index = self.step_index - self.params["hand_delay"]
+            queued = {k: self.trace[f"command_{k}"][max(0, index), 29:] for k in COMMAND_KEYS}
+            if index < 0:
+                queued["q"] = self.trace["qpos"][0, self.qadr[29:]]
+            hand = hand_command(queued, self.params)
+            command = {k: np.concatenate((v[:29], hand[k])) for k, v in command.items()}
         for _ in range(4):
             substep = time.perf_counter()
             torques = (command["tau"] + command["kp"] * (command["q"] - self.data.qpos[self.qadr])
@@ -262,6 +275,7 @@ class OfflineEnvironment:
         self.step_index += 1
         if abs(self.data.time - self.step_index / 50) > 1e-8:
             raise RuntimeError("MuJoCo time reset during the trajectory; episode was not saved")
+        return command["q"]
 
     def update_task(self):
         start = time.perf_counter()
@@ -341,22 +355,18 @@ def simulation_worker(connection, options):
                                      peak_rss_mib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024))
                 break
             if operation == "reset":
-                scenes = {env.scene_dir: (env.model, env.scene, env.initial) for env in envs.values()}
                 results = []
                 for env_id, episode, seed, directory in payload:
                     scene_dir = Path(directory)
                     previous = envs.get(env_id)
                     if previous is None or previous.scene_dir != scene_dir:
-                        if scene_dir not in scenes:
-                            scenes[scene_dir] = load_environment_scene(scene_dir)
                         env = OfflineEnvironment(
-                            *scenes[scene_dir], env_id, options["output"], options["steps"], scene_dir,
+                            *load_environment_scene(scene_dir), env_id, options["output"], options["steps"], scene_dir,
                         )
                         if previous is not None:
                             env.timing = previous.timing
                         envs[env_id] = env
                     results.append(envs[env_id].reset(episode, seed))
-                scenes.clear()
             elif operation == "recover":
                 from .offline_recovery import restore_episode
 

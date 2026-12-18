@@ -12,7 +12,7 @@ import mujoco
 import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade
 
-from .gemini336l import SIZE as EGO_SIZE, native_rgb336, uses_projection
+from .gemini336l import SIZE as EGO_SIZE, native_rgb336, projection, uses_projection
 from .isaac_background import BackgroundRenderer, uses_layered_rendering
 from .scene_visual import SceneVisual, add_gaussian_scene, add_occlusion_proxy
 
@@ -52,6 +52,7 @@ def _centered_capture(focal_px, principal_offset_px):
 
 class EgoCamera:
     def __init__(self, stage, model, *, centered_camera=False):
+        self.model = model
         UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
         UsdGeom.SetStageMetersPerUnit(stage, 1.0)
         self.camera = UsdGeom.Camera.Define(stage, "/EgoCamera")
@@ -88,6 +89,8 @@ class EgoCamera:
             horizontal = vertical * EGO_SIZE[0] / EGO_SIZE[1]
         self.camera.CreateVerticalApertureAttr(float(vertical))
         self.camera.CreateHorizontalApertureAttr(float(horizontal))
+        self.nominal_aperture = horizontal, vertical
+        self.mount = None
         self.camera.CreateClippingRangeAttr(Gf.Vec2f(
             float(model.vis.map.znear * model.stat.extent),
             float(model.vis.map.zfar * model.stat.extent),
@@ -99,8 +102,29 @@ class EgoCamera:
         matrix = world_matrix(position, rotation)
         self.camera_op.Set(Gf.Matrix4d(matrix.T.tolist()))
 
+    def set_calibration(self, params):
+        from scipy.spatial.transform import Rotation
+
+        self.output_to_capture = self.mount = None
+        horizontal, vertical = self.nominal_aperture
+        if params:
+            self.mount = (self.model.body("torso_link").id, np.asarray(params["camera_xyz"]),
+                          Rotation.from_euler("xyz", params["camera_rpy"]).as_matrix())
+            focal, self.output_to_capture = projection(params)
+            horizontal, vertical = self.camera.GetFocalLengthAttr().Get() * np.asarray(EGO_SIZE) / focal
+        self.camera.GetHorizontalApertureAttr().Set(float(horizontal))
+        self.camera.GetVerticalApertureAttr().Set(float(vertical))
+
+    def camera_pose(self, data):
+        pos, rot = data.cam_xpos[self.camera_id], data.cam_xmat[self.camera_id].reshape(3, 3)
+        if self.mount is None:
+            return pos, rot
+        torso, offset, delta = self.mount
+        axes = data.xmat[torso].reshape(3, 3)
+        return pos + axes @ offset, axes @ delta @ axes.T @ rot
+
     def update(self, data):
-        self.set_pose(data.cam_xpos[self.camera_id], data.cam_xmat[self.camera_id])
+        self.set_pose(*self.camera_pose(data))
 
 
 class VisualPuppet(EgoCamera):
@@ -109,7 +133,6 @@ class VisualPuppet(EgoCamera):
     def __init__(self, stage, model, asset_path=None, *, centered_camera=False):
         super().__init__(stage, model, centered_camera=centered_camera)
         self.stage = stage
-        self.model = model
         if asset_path is None:
             asset_path = Path(__file__).resolve().parents[2] / "data/robots/g1/g1_43dof_s3.usda"
         root = stage.DefinePrim("/Robot", "Xform")
@@ -228,6 +251,7 @@ class IsaacVisual:
         import omni.usd
 
         self.background = None
+        self.appearance = self.sensor = None
         self.sequence = 0
         layered = not background_only and uses_layered_rendering(scene_config)
         if layered and model_path is None:
@@ -320,6 +344,17 @@ class IsaacVisual:
                 raise
             print(f"[Render] Parallel Isaac layers ready; NuRec background PID {self.background.process.pid}.",
                   flush=True)
+
+    def set_episode(self, reset):
+        from gear_sonic.utils.grail.randomization import RGBSensor
+        from .lab_appearance import apply_appearance
+
+        # Consecutive episodes can draw the same layout but have different cameras.
+        self.set_layout(reset["layout"])
+        params = reset.get("randomization")
+        self.appearance = apply_appearance(self.scene.stage, params, self.appearance)
+        self.puppet.set_calibration(params)
+        self.sensor = RGBSensor(params) if params else None
 
     def set_layout(self, layout):
         """Apply a complete layout before rendering the first state of an episode."""
@@ -460,8 +495,10 @@ class IsaacVisual:
 
             rgb = cv2.warpAffine(rgb, self.puppet.output_to_capture, EGO_SIZE,
                                  flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
-        if self.puppet.use_336l:
+        elif self.puppet.use_336l:
             rgb = native_rgb336(rgb)
+        if self.sensor is not None:
+            rgb = self.sensor(round(data.time * 50), rgb)
         if not warming_up:
             self.submit_s += submitted - started
             self.capture_s += captured - submitted

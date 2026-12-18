@@ -13,6 +13,23 @@ def uses_projection(model, camera_id):
     return not model.cam_sensorsize[camera_id].any() and model.cam_fovy[camera_id] == VERTICAL_FOV
 
 
+def projection(params):
+    """Square-pixel capture covering the entire asymmetric output frustum."""
+    import numpy as np
+
+    size = np.asarray(SIZE)
+    center = (size - 1) / 2
+    offset = np.asarray(params["principal_offset"])
+    focal = size * .5 / np.tan(np.deg2rad([HORIZONTAL_FOV, VERTICAL_FOV]) * .5)
+    focal *= params["focal_scale"]
+    # Slightly widen the capture before remapping, so shifted edge pixels
+    # always sample actual rays (no black padding or replicated borders).
+    capture_focal = np.min(focal * center / (center + np.abs(offset)))
+    scale = capture_focal / focal
+    transform = np.column_stack((np.diag(scale), center - scale * (center + offset)))
+    return float(capture_focal), transform
+
+
 @cache
 def _pixel_map():
     import numpy as np

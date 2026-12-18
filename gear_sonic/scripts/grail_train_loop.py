@@ -34,6 +34,7 @@ from gear_sonic.utils.grail.offline_data import score_rows
 from gear_sonic.utils.grail.offline_merge import merge_datasets
 from gear_sonic.utils.grail.offline_render import digest_file
 from gear_sonic.utils.grail.offline_task import DEFAULT_TASK_NAME, OFFLINE_TASKS
+from gear_sonic.utils.grail.randomization import enabled
 from gear_sonic.utils.grail.render_pipeline import atomic_json
 from gear_sonic.utils.grail.rollout_manifest import (
     build_manifest, checkpoint_identity, json_digest, load_manifest, publish_manifest, read_json,
@@ -78,7 +79,8 @@ def defaults():
         assets=str(ROOT / "gear_sonic/data/grail/10obj"), objects=10, task=DEFAULT_TASK_NAME,
         gr00t_repo=str(repo), train_python=str(conda), base_model=str(repo / "models/GR00T-N1.7-3B"),
         grail_checkpoint=str(DEFAULT_CHECKPOINT), seed=20261214, duration=25, no_3dgs=True,
-        enable_recovery=True, calibration_episodes=20, top_percent=30, demo_episodes=200, eval_episodes=100,
+        randomize=enabled(), enable_recovery=True, calibration_episodes=20, top_percent=30,
+        demo_episodes=200, eval_episodes=100,
         initial_steps=20000, round_steps=10000, total_steps=100000, save_steps=2500,
         batch_size=104, loader_workers=2, warmup_steps=2500, warmup_start_lr=1e-6,
         bc_lr=1e-4, awbc_lr=4e-5, decay_start_steps=60000, min_lr=1e-5,
@@ -183,8 +185,8 @@ class Pipeline:
         self.train_batch = None
         if "GRAIL_TRAIN_BATCH_SIZE" in os.environ:
             self.train_batch = int(os.environ["GRAIL_TRAIN_BATCH_SIZE"])
-            if not 1 <= self.train_batch <= cfg["batch_size"]:
-                raise ValueError(f'GRAIL_TRAIN_BATCH_SIZE must be between 1 and {cfg["batch_size"]}')
+            if self.train_batch < 1:
+                raise ValueError("GRAIL_TRAIN_BATCH_SIZE must be positive")
         self.render_workers = None
         if "GRAIL_RENDER_WORKERS" in os.environ or os.environ.get("GRAIL_FIXED_RENDER_ENVS") == "1":
             self.render_workers = int(os.environ.get("GRAIL_RENDER_WORKERS", cfg["render_envs"]))
@@ -623,7 +625,7 @@ class Pipeline:
         batch = self.train_batch or configured
         if resume is not None:
             saved_batch = read_json(resume / "loop.json").get("batch_size", configured)
-            if type(saved_batch) is not int or not 1 <= saved_batch <= configured:
+            if type(saved_batch) is not int or saved_batch < 1:
                 raise ValueError(f"invalid checkpoint batch size at {resume}")
             if self.train_batch is not None and self.train_batch != saved_batch:
                 raise ValueError(f"GRAIL_TRAIN_BATCH_SIZE must match checkpoint batch size {saved_batch}")
@@ -738,6 +740,9 @@ def main(*, default_root=DEFAULT_ROOT, base=None, description=__doc__):
     cfg = configuration(args.config, base) if args.config else (stored or base)
     if stored and stored != cfg:
         parser.error("existing run has different settings")
+    if "GRAIL_RANDOMIZE" in os.environ and enabled() != cfg["randomize"]:
+        parser.error("GRAIL_RANDOMIZE conflicts with randomize in the experiment config")
+    os.environ["GRAIL_RANDOMIZE"] = str(int(cfg["randomize"]))
     state = root / "state.json"
     recovery = base["enable_recovery"]
     if cfg["enable_recovery"] != recovery or (state.is_file() and read_json(state).get("enable_recovery") != recovery):

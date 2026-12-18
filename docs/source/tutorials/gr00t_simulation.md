@@ -2,6 +2,8 @@
 
 先准备[实验室布局和物体资产](grail_carry.md#grail-lab100)。同步与异步模式每回合只选一次布局，模型输入、MP4 和实时预览使用相同的 Isaac 画面。推理请求中的 prompt 按抓取物体、转向程度和终点生成，例如 `Pick up the apple from the table, turn sharply back to the left, and release it above the red bin.` GR00T 直接预测动作，抓稳后修正的 sparse command 用于 GRAIL 控制、评分及接管。
 
+同步和异步评测默认开启[域随机化](../../random.md)。SONIC 和 GRAIL 使用无噪声的本体观测，GR00T 保留关节位置和重力方向噪声。灯光、材质色调和白平衡按回合固定。基准评测在仿真终端设置 `export GRAIL_RANDOMIZE=0` 并使用新的 `OUTPUT_DIR`，`unset GRAIL_RANDOMIZE` 恢复默认。可复用同一份布局清单做对照，续跑须保持开关一致。视频和策略输入使用延迟 0～4 个控制步的同一 RGB 帧，状态取当前步。采样参数见 `episode.json` 的 `reset.randomization` 和 `render.json` 的 `randomization`。
+
 (gr00t-sync-collect)=
 ## 3. GR00T 离线同步推理、采集与评分
 
@@ -135,7 +137,7 @@ POLICY_BACKEND=gr00t MODEL_DIR="$MODEL_DIR" \
   bash gear_sonic/scripts/run_grail_carry.sh --cycle-objects --inference-mode async
 ```
 
-`--inference-mode async` 在执行当前动作时请求下一批动作，按 **Ctrl+C** 停止并导出已完成回合。
+`--inference-mode async` 在执行当前动作时每 20 步请求下一批 40 步动作。开启随机化时，每次请求独立采样 25～80 ms 的延迟，实际推理耗时不足时补足差额。等待时继续执行缓存动作，按观测以来经过的步数选取返回动作。同步评测不注入推理延迟。按 **Ctrl+C** 停止并导出已完成回合。
 
 沿用[同步评测](#gr00t-10obj-eval)的 `STEP`、`MODEL_DIR`、`ASSETS` 和种子，在单环境中异步评测 100 回合。
 

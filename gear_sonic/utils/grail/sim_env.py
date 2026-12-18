@@ -4,10 +4,12 @@ from pathlib import Path
 from threading import Event
 
 import mujoco
+import numpy as np
 
 from gear_sonic.utils.mujoco_sim.base_sim import DefaultEnv
 
 from .assets import collection_objects, prepared_object_keys
+from .randomization import hand_command
 from .runtime import GrailRuntime
 from .scene import build_scene
 
@@ -42,6 +44,25 @@ class GrailEnv(DefaultEnv):
             torques = super().compute_torques()
             monitor.capture_target()
         return torques
+
+    def compute_hand_torques(self):
+        if not self.grail.params:
+            return super().compute_hand_torques()
+        bridge = self.unitree_bridge
+        motors = [*bridge.left_hand_cmd.motor_cmd, *bridge.right_hand_cmd.motor_cmd]
+        self.grail.hand_commands.append({
+            k: np.array([getattr(motor, k) for motor in motors]) for k in ("q", "dq", "kp", "kd", "tau")
+        })
+        queue = self.grail.hand_commands
+        queued = queue[0] if len(queue) == queue.maxlen else dict(queue[0], q=self.grail.hand_start)
+        cmd = hand_command(queued, self.grail.params)
+        self.hand_target = cmd["q"]
+        q = self.mj_data.qpos[np.concatenate((self.left_hand_qpos_adr, self.right_hand_qpos_adr))]
+        dq = self.mj_data.qvel[np.concatenate((self.left_hand_dof_adr, self.right_hand_dof_adr))]
+        return cmd["tau"] + cmd["kp"] * (cmd["q"] - q) + cmd["kd"] * (cmd["dq"] - dq)
+
+    def compute_hand_qpos(self):
+        return self.hand_target if self.grail.params else super().compute_hand_qpos()
 
     def load_model(self, xml_path):
         cache_dir = self.config["GRAIL_CACHE_DIR"]

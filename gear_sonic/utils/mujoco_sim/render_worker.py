@@ -106,6 +106,8 @@ def run(options):
                 object_asset_path=options["isaac_object_asset"], model_path=options["model_path"],
             )
 
+        episode_id = comparison_sensor = None
+
         def init_mujoco_renderers():
             if options["backend"] in ("mujoco", "both"):
                 for name, config in options["camera_configs"].items():
@@ -176,8 +178,17 @@ def run(options):
                 init_mujoco_renderers()
                 if isaac is not None:
                     isaac.scene.set_object(model, manifest["source"])
-            if isaac is not None and packet.get("layout") is not None:
-                isaac.set_layout(packet["layout"])
+            if isaac is not None and packet.get("episode_id") != episode_id:
+                from gear_sonic.utils.grail.randomization import RGBSensor, sample
+
+                episode_id = packet["episode_id"]
+                params = sample(packet["seed"])
+                isaac.set_episode(dict(layout=packet["layout"], randomization=params))
+                if params and renderers:
+                    comparison_sensor = RGBSensor(params)
+                    focal, transform = gemini336l.projection(params)
+                    camera = model.camera("head_camera")
+                    camera.fovy[0] = np.rad2deg(2 * np.arctan(gemini336l.HEIGHT / (2 * focal)))
             qpos = np.frombuffer(packet["qpos"], dtype="<f8")
             if qpos.shape != (model.nq,) or not np.isfinite(qpos).all():
                 raise ValueError("Invalid MuJoCo state snapshot")
@@ -197,10 +208,21 @@ def run(options):
                 publish("isaac", {"ego_view": isaac_image}, packet["timestamp"])
             if renderers:
                 camera_images = {}
+                if comparison_sensor:
+                    # Only change the comparison renderer's FK snapshot, after Isaac has read it.
+                    pos, rot = isaac.puppet.camera_pose(data)
+                    data.cam_xpos[camera.id], data.cam_xmat[camera.id] = pos, rot.ravel()
                 for name, renderer in renderers.items():
                     config = options["camera_configs"][name]
                     renderer.update_scene(data, camera=config.get("mjcf_name", name))
-                    camera_images[name] = gemini336l.project_mujoco(model, config, renderer.render())
+                    if comparison_sensor and config.get("mjcf_name") == "head_camera":
+                        import cv2
+
+                        image = cv2.warpAffine(renderer.render(), transform, gemini336l.SIZE,
+                                               flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
+                        camera_images[name] = comparison_sensor(round(data.time * 50), image)
+                    else:
+                        camera_images[name] = gemini336l.project_mujoco(model, config, renderer.render())
                 publish("mujoco", camera_images, packet["timestamp"])
             if isaac is not None and not options["headless"]:
                 import cv2

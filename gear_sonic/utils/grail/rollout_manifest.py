@@ -10,6 +10,7 @@ from zipfile import BadZipFile
 
 from .lab_scene import check_layout, scene_digest
 from .offline_render import digest_file
+from .randomization import sample
 
 MANIFEST_VERSION = 3
 SCENE_INPUTS = ("initial_pose", "robot_scene", "scene_config")
@@ -218,7 +219,8 @@ def episode_complete(output, episode, checkpoint, steps):
     try:
         meta, trace = load_episode(metadata)
         info = read_json(render_dir / "render.json")
-        if info.get("layout") != episode["layout"]:
+        if (info.get("layout") != episode["layout"] or info.get("randomization") != sample(episode["seed"])
+                or info.get("randomization") != meta["reset"].get("randomization")):
             return False
         if (meta["transitions"], meta["fps"], info["frames"]) != (steps, 50, steps):
             return False

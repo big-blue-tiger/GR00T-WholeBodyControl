@@ -86,7 +86,12 @@ def select_takeover(path, metadata, trace, score, *, release_mode=None):
 
     fps = metadata["fps"]
     playback = round(playback_s * fps)
-    fingers = trace["command_q"][:, FINGERS].mean(axis=1)
+    fingers = trace["command_q"][:, FINGERS]
+    if params := metadata["reset"].get("randomization"):
+        # Align the opening test with the targets that produced each contact.
+        indices = np.maximum(0, np.arange(len(fingers)) - params["hand_delay"])
+        fingers = fingers[indices] + np.asarray(params["hand_zero"])[np.asarray(FINGERS) - 29]
+    fingers = fingers.mean(axis=1)
     end = _hold_end(score, fingers)
     if end is None or not 0 < playback < end or not score["carrying"][playback - 1]:
         return None

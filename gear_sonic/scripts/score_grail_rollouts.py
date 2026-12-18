@@ -78,11 +78,11 @@ def replay(env, metadata, trace, scorer):
             result[key] = trace[key]
     for i in range(n):
         command = {key: values[i] for key, values in commands.items()}
-        env.advance_physics(command, forward=False)
+        applied_target = env.advance_physics(command, forward=False)
         # Use recorded state boundaries even if MuJoCo's solver warm start differs.
         load_boundary(env, trace, i + 1)
         contacts = env.update_task()
-        stream.set_target(command["q"])
+        stream.set_target(applied_target)
         score = stream.advance(env.task, contacts, timeout=i + 1 == n)
         for key in SCORE_FIELDS:
             result[key][i] = getattr(score, key)

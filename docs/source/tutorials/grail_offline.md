@@ -9,7 +9,9 @@
 | `grail_train_loop` | 200 | 评分和规则接管，合并数据后续训 AWBC | `outputs/grail_lab100_10obj_100k/` |
 | `grail_train_loop_no_recovery` | 300 | 使用固定示范集持续训练 BC | `outputs/grail_lab100_10obj_100k_no_recovery/` |
 
-在同一台机器上准备好[仿真环境](../getting_started/grail_environment.md)和下文的 `gr00t-n17` 训练环境，确保两者都能访问实验目录。更新服务器时同时同步本仓库的 `gear_sonic/scripts`、`gear_sonic/utils/grail`、`gear_sonic/utils/mujoco_sim`、`gear_sonic/config/grail` 和 `gear_sonic/data/scene/100scene`。训练侧需要支持继承归一化统计的 Isaac-GR00T 版本。接管流程还需要支持 AWBC。
+在同一台机器上准备好[仿真环境](../getting_started/grail_environment.md)和下文的 `gr00t-n17` 训练环境，确保两者都能访问实验目录。更新服务器时同步本仓库的 `gear_sonic/scripts`、`gear_sonic/utils/grail`、`gear_sonic/utils/mujoco_sim`、`gear_sonic/config/grail` 和 `gear_sonic/data/scene/100scene`。训练侧需要支持继承归一化统计的 Isaac-GR00T 版本。接管流程还需要支持 AWBC。
+
+两个入口和独立命令默认开启[域随机化](../../random.md)。基准实验在初始化前设置 `export GRAIL_RANDOMIZE=0`，独立训练终端也使用相同设置。训练循环将开关固定为 `config.yaml` 的 `randomize`，不同模式请使用不同的 `--root`。运行 `unset GRAIL_RANDOMIZE` 恢复新实验默认值。评分、接管、重渲染与导出读取源回合参数，即使切换终端也不会重新抽样。
 
 ### 原有接管流程
 
@@ -165,7 +167,7 @@ source /opt/conda/etc/profile.d/conda.sh
 conda activate gr00t-n17
 cd /home/Isaac-GR00T
 
-export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$PWD:/home/GR00T-WholeBodyControl${PYTHONPATH:+:$PYTHONPATH}"
 export HF_HUB_CACHE=/home/Isaac-GR00T/models/hf-cache
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export GROOT_PATCH_MISTRAL=1 GROOT_HF_LOCAL_FIRST=1 NO_ALBUMENTATIONS_UPDATE=1
@@ -178,20 +180,20 @@ Gemini 336L 使用 512×320 全幅 RGB。首次训练请使用新输出目录，
 核对 `shortest_image_edge=320`、`crop_fraction=1.0`，避免沿用旧模型的裁切设置。
 
 ```bash
-USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=96 \
-DATALOADER_NUM_WORKERS=2 MAX_STEPS=305583 SAVE_STEPS=5000 \
-EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
-bash examples/finetune.sh \
+python -m gear_sonic.scripts.grail_finetune \
+  --num-gpus 1 --global-batch-size 96 --dataloader-num-workers 2 \
+  --max-steps 305583 --save-steps 5000 --episode-sampling-rate 1.0 --num-shards-per-epoch 338 \
   --base-model-path /home/Isaac-GR00T/models/GR00T-N1.7-3B \
   --dataset-path /home/GR00T-WholeBodyControl/outputs/lab100_10obj_dataset \
   --embodiment-tag UNITREE_G1_SONIC \
   --shortest-image-edge 320 --crop-fraction 1.0 \
   --output-dir /home/Isaac-GR00T/outputs/lab100_10obj_dataset \
-  -- --gradient-accumulation-steps 1 --random-rotation-angle 0
+  --gradient-accumulation-steps 1 --random-rotation-angle 0
 ```
 
 - `--dataset-path` 指向导出目录，`--output-dir` 指定模型保存目录。
-- `GLOBAL_BATCH_SIZE` 设置全局批大小，`MAX_STEPS` 设置总步数，`SAVE_STEPS` 设置保存间隔。
+- `--global-batch-size` 设置全局批大小，`--max-steps` 设置总步数，`--save-steps` 设置保存间隔。
+- 此入口和训练循环共用训练图像增强，直接调用 Isaac-GR00T 的 `examples/finetune.sh` 会使用其自带的颜色增强。
 - `--resume-from-checkpoint` 从已有检查点继续训练。
 
 (gr00t-recovery-train)=
@@ -277,15 +279,14 @@ BASE_CHECKPOINT=$(find "$FULLPASS_DIR" -maxdepth 1 -regextype posix-extended \
 printf '起始模型 %s\n' "${BASE_CHECKPOINT:-未找到 checkpoint}"
 
 test -n "$BASE_CHECKPOINT" &&
-USE_WANDB=0 NUM_GPUS=1 GLOBAL_BATCH_SIZE=104 \
-DATALOADER_NUM_WORKERS=2 MAX_STEPS=80000 SAVE_STEPS=5000 \
-EPISODE_SAMPLING_RATE=1.0 NUM_SHARDS_PER_EPOCH=338 \
-bash examples/finetune.sh \
+python -m gear_sonic.scripts.grail_finetune \
+  --num-gpus 1 --global-batch-size 104 --dataloader-num-workers 2 \
+  --max-steps 80000 --save-steps 5000 --episode-sampling-rate 1.0 --num-shards-per-epoch 338 \
   --base-model-path "$BASE_CHECKPOINT" --dataset-path "$MIXED_DATASET" \
   --embodiment-tag UNITREE_G1_SONIC \
   --shortest-image-edge 320 --crop-fraction 1.0 \
   --output-dir /home/Isaac-GR00T/outputs/lab100_10obj_recovery_weighted \
-  -- --gradient-accumulation-steps 1 --random-rotation-angle 0 --advantage-weighted-sft \
+  --gradient-accumulation-steps 1 --random-rotation-angle 0 --advantage-weighted-sft \
   --inherit-checkpoint-normalization --constant-learning-rate 4e-5
 ```
 

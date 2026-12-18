@@ -53,7 +53,7 @@ def source_fingerprint(path, *, digest=digest_file):
     meta = json.loads(path.read_text())
     # Labels and task text do not change pixels; dynamics and visual inputs do.
     inputs = {"episode_index": meta["episode_index"], "transitions": meta["transitions"],
-              "layout": check_layout(meta["reset"]["layout"])}
+              "layout": check_layout(meta["reset"]["layout"]), "randomization": meta["reset"].get("randomization")}
     for key, filename in [
         ("trace", "trace.npz"),
         ("scene", meta["scene"]),
@@ -78,9 +78,11 @@ def pending_episodes(paths, output, fingerprints, render_fingerprint, *, overwri
                 result = json.loads(marker.read_text())
             except json.JSONDecodeError:
                 result = {}
+            reset = json.loads(path.read_text())["reset"]
             if (result.get("source_fingerprint") == fingerprints[str(path)]
                     and result.get("render_fingerprint") == render_fingerprint
-                    and result.get("layout") == json.loads(path.read_text())["reset"]["layout"]):
+                    and result.get("layout") == reset["layout"]
+                    and result.get("randomization") == reset.get("randomization")):
                 continue
         if video.exists() and not (overwrite or resume):
             raise FileExistsError(f"Video already exists: {video}; use --resume, --overwrite, or a new --output")
@@ -287,10 +289,10 @@ def render_identity(paths, requested, encode_workers, gpu, *, no_3dgs=False):
     scene_hashes = {os.path.relpath(p, scene_root): digest_file(p) for p in scene_paths}
     visual_dir = Path(__file__).parents[1] / "mujoco_sim"
     implementation = [
-        Path(__file__), Path(__file__).with_name("render_pipeline.py"),
+        Path(__file__), Path(__file__).with_name("render_pipeline.py"), Path(__file__).with_name("randomization.py"),
         *(visual_dir / name for name in (
             "isaac_visual.py", "isaac_background.py", "scene_visual.py", "render_worker.py", "isaac_renderer.kit",
-            "gemini336l.py",
+            "gemini336l.py", "lab_appearance.py",
         )),
     ]
     return dict(
@@ -405,18 +407,20 @@ def render_episodes(visual, job, pool, scene_path):
                 visual.scene.set_object(model, source)
                 scene_path = episode_scene
             layout = meta["reset"]["layout"]
-            visual.set_layout(layout)
+            visual.set_episode(meta["reset"])
             identifier = meta["episode_index"]
             encoders.send("start", identifier, dict(
                 destination=str(Path(job["output"]) / Path(path).parent.name),
                 started=time.perf_counter(), expected=meta["transitions"], timestamps=prepared["timestamps"],
                 result=dict(episode_index=identifier, layout=layout, capture_history=list(history),
+                            randomization=meta["reset"].get("randomization"),
                             source_env_id=meta["env_id"], source_fingerprint=job["fingerprints"][path],
                             render_fingerprint=job["render_fingerprint"], render_config=job["render_config"],
                             prepare_s=prepared["prepare_s"]),
             ))
             for index in range(meta["transitions"]):
-                pose = SimpleNamespace(**{key: value[index] for key, value in prepared["poses"].items()})
+                pose = SimpleNamespace(time=index / 50,
+                                       **{key: value[index] for key, value in prepared["poses"].items()})
                 # Exactly one synchronous capture per saved state; no episode warm-up frames.
                 encoders.frame(identifier, index, visual.render(pose))
                 frames += 1

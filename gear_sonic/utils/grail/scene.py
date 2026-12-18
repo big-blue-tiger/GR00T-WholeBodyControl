@@ -11,6 +11,7 @@ import yaml
 
 from .assets import load_assets
 from .lab_scene import BOX_FILE, placement_geometry
+from .randomization import enabled
 
 
 def numbers(values):
@@ -208,7 +209,21 @@ def build_scene(robot_scene, scene_config, dataset_dir, object_key, cache_dir):
             group="2",
         )
     add_grasp_contacts(root, cfg.get("grasp_contact"))
+    if enabled():
+        # A centered inertial frame can cease to coincide with the body after COM jitter.
+        obj.set("simple", "false")
+        # Match the compiled box/mesh contact except for sliding friction. A
+        # geom override alone would be clamped by max(table, object).
+        contact = root.find("contact")
+        if contact is None:
+            contact = ET.SubElement(root, "contact")
+        for i, geom in enumerate(obj.findall("geom")):
+            if geom.get("name").endswith("_collision"):
+                ET.SubElement(contact, "pair", name=f"grail_table_pair_{i}", condim="4",
+                              geom1="grail_table_geom", geom2=geom.get("name"),
+                              friction="1 1 .005 .0001 .0001", solref=".0125 1")
     model = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    manifest["nominal_inertia"] = model.body("grail_object").inertia.tolist()
     if "ego_camera" in cfg:
         # Custom scene configs can still select a symmetric perspective camera.
         camera_id = model.camera("head_camera").id

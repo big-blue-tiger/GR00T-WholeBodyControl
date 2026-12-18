@@ -7,6 +7,14 @@
 
 每回合按种子从现有 JSON 中等概率抽取一个布局，允许重复。当前为 002～100 共 99 个。默认起始种子为 42，同一物体顺序和种子可复现布局与初始位姿。指定 `GRAIL_SEED` 可更换序列。
 
+示范、训练、接管和同步、异步推理默认启用 [Lab100 域随机化](../../random.md)。在启动终端执行 `export GRAIL_RANDOMIZE=0` 可跑基准，`unset GRAIL_RANDOMIZE` 恢复默认。同种子下布局和初始位姿保持一致。实时仿真会在重置日志中记录回合采样参数。
+
+SONIC 和 GRAIL 使用无噪声的本体观测，只有 GR00T 输入添加关节位置和重力方向噪声。首次安装时安装脚本会编译两个解码器。如需重新编译，在[仿真环境](../getting_started/grail_environment.md)中从仓库根目录执行以下命令。
+
+```bash
+cmake --build gear_sonic_deploy/build --target grail_offline_decoder g1_deploy_onnx_ref --parallel 3
+```
+
 物体在木桌的蓝色净空区内随机生成，其完整轮廓距机器人侧桌沿 3～8 cm。机器人面向物体，在水平半径 1.85 m、相对桌面外法线 −45°～+45° 的圆弧上均匀采样，只接受满足通道净空的角度。0° 位于物体正前方。
 
 | 目标 | 释放点基准 | 局部偏移 (X, Y, Z)，单位 m | 离地高度 |

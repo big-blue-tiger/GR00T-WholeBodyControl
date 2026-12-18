@@ -49,7 +49,7 @@ class EpisodeVideo:
             ), use_bin_type=True), flags=zmq.NOBLOCK)
         self.container.mux(packet)
 
-    def finish(self, timestamps, layout):
+    def finish(self, timestamps, reset):
         for packet in self.stream.encode():
             self.publish_and_mux(packet)
         self.close()
@@ -61,7 +61,8 @@ class EpisodeVideo:
         self.partial.replace(self.directory / "ego_view.mp4")
         np.savez(self.directory / "frames.npz", frame_index=np.arange(count), timestamp=timestamps)
         atomic_json(self.directory / "render.json", dict(
-            layout=layout, frames=count, fps=50, width=gemini336l.WIDTH, height=gemini336l.HEIGHT, video_stats=self.stats.result(),
+            layout=reset["layout"], randomization=reset.get("randomization"), frames=count, fps=50,
+            width=gemini336l.WIDTH, height=gemini336l.HEIGHT, video_stats=self.stats.result(),
         ))
 
     def close(self):

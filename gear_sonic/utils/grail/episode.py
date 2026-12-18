@@ -11,6 +11,7 @@ from scipy.spatial.transform import Rotation
 from .lab_scene import sample_placement
 from .offline_task import turn_phrase
 from .plan import PLAN_FPS, carry_from_pose, plan_carry_to_position
+from .randomization import apply_physics
 
 
 def load_initial_pose(path):
@@ -32,7 +33,8 @@ def load_initial_pose(path):
     return initial
 
 
-def reset_scene(model, data, cfg, manifest, initial, rng, planner):
+def reset_scene(model, data, cfg, manifest, initial, rng, planner, params=None):
+    apply_physics(model, data, manifest, params)
     mujoco.mj_resetData(model, data)
     table = cfg["table"]
     table_pos, table_quat = table["position"], table["quaternion_wxyz"]
@@ -80,6 +82,8 @@ def reset_scene(model, data, cfg, manifest, initial, rng, planner):
         base_goal_xy=plan.base_goal_xy.tolist(),
         plan_drop_s=plan.hold_end_frame / 25, collision=manifest["collision_note"],
     )
+    if params:
+        details["randomization"] = params
     return plan, details
 
 

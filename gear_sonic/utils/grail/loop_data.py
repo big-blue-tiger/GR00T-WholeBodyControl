@@ -15,6 +15,7 @@ import numpy as np
 
 from .assets import collection_objects
 from .offline_data import episodes, load_episode, recovery_step
+from .randomization import sample
 from .render_pipeline import atomic_json
 from .rollout_manifest import check_case, read_json
 
@@ -54,9 +55,9 @@ def collect_missing(args):
             pending.append(i)
             continue
         meta, _ = load_episode(path)
-        if (meta["object_key"], meta["episode_index"], meta["seed"], meta["transitions"]) != (
-            keys[i // args.episodes_per_object], i, args.seed + i, round(args.duration * 50)
-        ):
+        expected = keys[i // args.episodes_per_object], i, args.seed + i, round(args.duration * 50)
+        if (meta["reset"].get("randomization") != sample(args.seed + i)
+                or (meta["object_key"], meta["episode_index"], meta["seed"], meta["transitions"]) != expected):
             raise ValueError(f"collection changed at {path}")
     if pending:
         collect(args, pending=pending)
@@ -82,6 +83,7 @@ def inventory(root, keys, count, cases=None):
 
 def placements(rows):
     return [dict(object_key=m["object_key"], seed=m["seed"], layout=m["reset"]["layout"],
+                 randomization=m["reset"].get("randomization"),
                  object_initial=m["reset"]["object_initial"])
             for m in rows.values()]
 

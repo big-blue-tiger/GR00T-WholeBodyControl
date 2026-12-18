@@ -144,7 +144,7 @@ def restore_episode(job, scenes, output, hand_primitives):
         step = job["step"]
         scene_path = (path.parent / metadata["scene"]).resolve()
         model_path = (path.parent / metadata["model"]).resolve()
-        assets = scene_path, model_path
+        assets = scene_path, model_path, job["env_id"]
         if assets not in scenes:
             scenes[assets] = (
                 mujoco.MjModel.from_binary_path(str(model_path)),
@@ -178,7 +178,8 @@ def restore_episode(job, scenes, output, hand_primitives):
         env.trace = trace
         env.initialize_policy_trace()
         env.trace["recovery_weight"] = np.zeros(env.steps, dtype=np.float32)
-        for key, sentinel in (("observation_step", -1), ("chunk_index", -1), ("held_action", False)):
+        for key, sentinel in (("observation_step", -1), ("chunk_index", -1), ("held_action", False),
+                              ("inference_delay_s", 0.)):
             if key in env.trace:
                 env.trace[key][step:] = sentinel
         observation = env.observe()
